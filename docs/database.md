@@ -2,7 +2,7 @@
 
 | Document | Details |
 | --- | --- |
-| Version | 0.15 |
+| Version | 0.16 |
 | Status | Seven-table model approved as the implementation baseline; not yet implemented |
 | Database | PostgreSQL 15 or later |
 | Related documents | [Requirements](requirements.md) · [Business Rules](business-rules.md) |
@@ -232,6 +232,7 @@ Movement and reversal headers.
 | `uq_stock_movements_original_movement_id` | UNIQUE (`original_movement_id`) |
 | `uq_stock_movements_company_id_id` | UNIQUE (`company_id`, `id`), composite FK target |
 | `ck_stock_movements_original_movement_not_self` | `original_movement_id IS NULL OR original_movement_id <> id` |
+| `ck_stock_movements_author_name_not_empty` | Nonblank author name after trimming |
 | `ix_stock_movements_company_id_created_at` | INDEX (`company_id`, `created_at`, `id`) |
 
 A movement is a reversal exactly when `original_movement_id IS NOT NULL`; there is no separate type column (confirmed). A reversal is a new record linked to the original, not a mutation of the original. Its `created_at` serves as the reversal timestamp, so a separate `reversed_at` is not proposed. The service must ensure the referenced original is an ordinary movement (null `original_movement_id`), not a reversal. `author_name` is taken from the authenticated account by the server. No user or membership foreign key is stored.
@@ -258,6 +259,7 @@ Individual entry and exit operations within a movement or reversal.
 | `fk_stock_movement_items_stock_movement_id` | (`company_id`, `stock_movement_id`) → `stock_movements(company_id, id)`, ON DELETE CASCADE |
 | `fk_stock_movement_items_product_id` | (`company_id`, `product_id`) → `products(company_id, id)`, ON DELETE NO ACTION |
 | `uq_stock_movement_items_stock_movement_id_product_id_operation` | UNIQUE (`stock_movement_id`, `product_id`, `operation`) |
+| `ck_stock_movement_items_product_name_not_empty` | Nonblank product name snapshot after trimming |
 | `ck_stock_movement_items_operation` | Operation is ENTRY or EXIT |
 | `ck_stock_movement_items_quantity` | `quantity > 0` |
 | `ck_stock_movement_items_previous_stock` | `previous_stock >= 0` |
