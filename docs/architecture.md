@@ -2,7 +2,7 @@
 
 | Document | Details |
 | --- | --- |
-| Version | 0.19 |
+| Version | 0.24 |
 | Status | Initial architecture draft; items marked **Proposed** are not final |
 | Scope | Movari API (private demonstration backend) |
 | Database | PostgreSQL 15 or later |
@@ -42,10 +42,17 @@ movari-api/
     app.ts
     server.ts
     configs/env.ts
-    db/pool.ts
-    db/transaction.ts
+    database/
+      pool.ts
+      transactions.ts
+      events.ts
     errors/
-    middleware/
+    middlewares/
+    types/
+      Result.ts
+      Transaction-callback.ts
+    utils/
+      string-utils.ts
     modules/
       auth/
         auth.routes.ts
@@ -70,6 +77,8 @@ movari-api/
 
 `src/` is the compiled source root (`rootDir`); `dist/` is generated. `migrations/` holds the numbered SQL files, `tests/` holds the Jest suite and `scripts/` holds tooling that runs outside the application; none of them is compiled into the build. Each feature lives in its own folder under `src/modules/`, and every file is prefixed with the feature name. This avoids generic names such as `service.ts` and makes imports explicit. The feature folders cover auth, users, companies, members, categories, products and movements, plus a health route. A service file is created only when justified; it is not mandatory per feature.
 
+**Resource loading and not found** (confirmed): a lookup returns the row or throws `NotFoundError`; helpers such as `getProductOrFail(id)` live in the service or repository, so controllers never repeat an existence check before fetching. Middleware does not run existence-only checks. A loader is used only when several handlers need the same row; it loads the row once and attaches it to the request. Company-scoped lookups verify membership as part of the same operation. State-changing operations (stock movements, reversals, product removal and restoration) load and lock the row inside the transaction instead of trusting a value attached earlier. Single-statement writes may use `RETURNING` or the affected row count instead of a prior lookup.
+
 **npm scripts** (confirmed; `package.json` holds the authoritative list and `package-lock.json` is committed):
 
 | Script | Command | Purpose |
@@ -77,6 +86,7 @@ movari-api/
 | `dev` | `tsx watch --conditions=development src/server.ts` | Development server with reload, resolving TypeScript sources |
 | `build` | `tsc -p tsconfig.json` | Compile `src/` to `dist/` |
 | `start` | `node dist/server.js` | Run the compiled build |
+| `build:start` | `npm run build && npm start` | Build and run the compiled server |
 | `typecheck` | `tsc -p tsconfig.test.json --noEmit` | Check the types of `src/`, `tests/` and `scripts/` |
 | `lint` | `eslint .` | Lint the project |
 | `lint:fix` | `eslint . --fix` | Lint and apply safe fixes |
@@ -87,53 +97,85 @@ movari-api/
 
 Coverage is run on demand through `test:coverage` and is not part of `verify`, because it is slower and does not change pass or fail. There is no `clean` script: `dist/` is disposable, and stale files can be deleted manually in the rare case they matter at this project size.
 
-**Module resolution** (confirmed): development runs the TypeScript sources and production runs the compiled JavaScript, selected through Node subpath imports with two conditions. The `package.json` map is:
+**Module resolution** (confirmed): development runs the TypeScript sources and production runs the compiled JavaScript, selected through Node subpath imports with two conditions. The `package.json` map defines a direct alias for a single cross-cutting file, folder aliases for shared folders and one pattern per feature module:
 
 ```json
 "imports": {
-  "#app/*": {
-    "development": "./src/*",
-    "default": "./dist/*"
+  "#env": {
+    "development": "./src/configs/env.js",
+    "default": "./dist/configs/env.js"
+  },
+  "#database/*": {
+    "development": "./src/database/*.js",
+    "default": "./dist/database/*.js"
+  },
+  "#errors/*": {
+    "development": "./src/errors/*.js",
+    "default": "./dist/errors/*.js"
+  },
+  "#middlewares/*": {
+    "development": "./src/middlewares/*.js",
+    "default": "./dist/middlewares/*.js"
+  },
+  "#utils/*": {
+    "development": "./src/utils/*.js",
+    "default": "./dist/utils/*.js"
+  },
+  "#types/*": {
+    "development": "./src/types/*.js",
+    "default": "./dist/types/*.js"
+  },
+  "#health/*": {
+    "development": "./src/modules/health/health.*.js",
+    "default": "./dist/modules/health/health.*.js"
   }
 }
 ```
 
-Code imports through the alias, for example `import { env } from '#app/configs/env'`. With `--conditions=development`, `tsx` resolves it to `src/`; plain `node` uses `default` and resolves it to `dist/`. Relative imports are not affected by conditions.
+The granularity follows the target. A single file imported across the codebase gets a direct alias (`#env`). A folder that holds several files gets a folder alias (`#database/*`, `#errors/*`, `#middlewares/*`, `#utils/*`, `#types/*`). Each feature module gets one pattern whose target repeats the feature prefix, so `#health/routes` resolves to `health.routes.ts`; a new module adds its own pattern.
+
+Code imports through the aliases, for example `import { getPort } from '#env'`, `import { NotFoundError } from '#errors/http-errors'`, `import { errorHandler } from '#middlewares/error-handler.middleware'` and `import healthRouter from '#health/routes'`. With `--conditions=development`, `tsx` resolves them to `src/`; plain `node` uses `default` and resolves them to `dist/`. Third-party packages and files not covered by an alias keep relative imports.
 
 Requirements for this wiring:
 
-- `tsconfig.json` needs `"customConditions": ["development"]` (valid with `NodeNext`) so the compiler resolves the same alias during `typecheck` and `build`.
-- Jest needs `customExportConditions: ["development", "node"]`, or a `moduleNameMapper` entry as a fallback, so `tests/` resolves the alias the same way.
-- The alias covers `#app/...` specifiers; same-folder files keep relative imports.
+- `tsconfig.json` needs `"customConditions": ["development"]` (valid with `NodeNext`) so the compiler resolves the aliases during `typecheck` and `build`.
+- Jest resolves the aliases through `moduleNameMapper` in `jest.config.js`, because its CommonJS resolver does not apply the `imports` map; `customExportConditions` alone is not enough.
+- A folder alias requires an explicit file; a bare `#errors` would need an `index.ts` barrel, which is not used.
 - The package stays CommonJS (no `"type": "module"`). ESM would require explicit `.js` in the specifiers and makes the `src`/`dist` mapping stricter.
 - The condition name is chosen by the project; it must match in the `imports` map and in the `--conditions` flag.
+- Aliases are declared once in `package.json`; a new top-level folder or feature needs a new entry, while new files inside an existing folder are covered by its pattern.
 
 The migration runner will be written later as `scripts/migrate.ts`, outside `src/`, so it is never compiled into `dist/`. It is invoked with `tsx`, and its npm scripts will be added together with the runner. `tsconfig.test.json` includes `scripts/` so the tooling is still type-checked.
 
 ## 3. Error handling
 
-Errors are thrown as classes. The class defines the HTTP status and the application code; the constructor receives only the message.
+Errors are thrown as classes. `AppError` is the base class: it stores the application `code`, derived from the class name in screaming snake case (`BadRequestError` becomes `BAD_REQUEST_ERROR`), and its constructor receives only the message. `HttpError` extends `AppError` and adds the HTTP `status`. Errors returned to clients extend `HttpError`; internal errors (configuration and database) extend `AppError` directly and are never sent with a status.
 
-| Class | Status | Code |
-| --- | ---: | --- |
-| `BadRequestError` | 400 | `BAD_REQUEST` |
-| `UnauthorizedError` | 401 | `UNAUTHORIZED` |
-| `ForbiddenError` | 403 | `FORBIDDEN` |
-| `NotFoundError` | 404 | `NOT_FOUND` |
-| `ConflictError` | 409 | `CONFLICT` |
-| `TooManyRequestsError` | 429 | `TOO_MANY_REQUESTS` |
+| Class | Parent | Status | Code |
+| --- | --- | ---: | --- |
+| `BadRequestError` | `HttpError` | 400 | `BAD_REQUEST_ERROR` |
+| `UnauthorizedError` | `HttpError` | 401 | `UNAUTHORIZED_ERROR` |
+| `ForbiddenError` | `HttpError` | 403 | `FORBIDDEN_ERROR` |
+| `NotFoundError` | `HttpError` | 404 | `NOT_FOUND_ERROR` |
+| `ConflictError` | `HttpError` | 409 | `CONFLICT_ERROR` |
+| `TooManyRequestsError` | `HttpError` | 429 | `TOO_MANY_REQUESTS_ERROR` |
+| `ConfigurationError` | `AppError` | — | `CONFIGURATION_ERROR` |
+| `EnvironmentVariableError` | `ConfigurationError` | — | `ENVIRONMENT_VARIABLE_ERROR` |
+| `DatabaseError` | `AppError` | — | `DATABASE_ERROR` |
+| `DatabaseConnectionError` | `DatabaseError` | — | `DATABASE_CONNECTION_ERROR` |
+| `DatabaseQueryError` | `DatabaseError` | — | `DATABASE_QUERY_ERROR` |
 
 - Validation failures (Zod) are converted to `BadRequestError`.
-- The central error middleware returns `{ "code": "...", "message": "..." }` (confirmed).
-- The constructor always receives a single message string, never an object: `throw new BadRequestError('Product name is required')`. The class itself defines `status` and `code`.
-- Unexpected errors become a generic 500 response; the real cause is logged, never returned.
+- The central error middleware returns `{ "code": "...", "message": "..." }` (confirmed) and handles only `HttpError`; any other error becomes the generic 500 response.
+- The constructor always receives a single message string, never an object: `throw new BadRequestError('Product name is required')`. The class hierarchy defines `code` and `status`.
+- Unexpected errors become a generic 500 response with code `INTERNAL_ERROR`; the real cause is logged, never returned.
 - Every reversal failure returns the same generic message regardless of cause; details go to the log only (BR-REV-015).
-- A repeated idempotency key returns status 409 with code `IDEMPOTENCY_KEY_REUSED` (confirmed).
+- A repeated idempotency key returns status 409 with code `IDEMPOTENCY_KEY_REUSED`, raised by a dedicated `ConflictError` subclass.
 
 ## 4. Database access and transactions
 
-- A single `pg.Pool` is created at startup from `DATABASE_URL`.
-- `withTransaction(callback)` acquires a client, runs `BEGIN`, passes the client, commits on success and rolls back on error; the client is always released.
+- A single `pg.Pool` is created lazily on first use from `DATABASE_URL` (validated by `configs/env.ts`) and reused, with a five-second connection timeout. Pool-level errors are surfaced as `DatabaseError`.
+- `withTransaction(callback)` acquires a client, runs `BEGIN`, passes the client to the callback and commits when it returns a successful `Result`; a failed `Result` rolls back and is returned, and a thrown error rolls back and becomes a `DatabaseQueryError`. The client is always released.
 - Repositories accept either the pool or the transaction client, so a use case can compose several writes atomically.
 - Product rows involved in a movement or reversal are locked with `SELECT ... FOR UPDATE` in ascending `id` order to avoid deadlocks.
 - Timestamps come from `clock_timestamp()` in the database, after locks are acquired where ordering matters (OD-023).
@@ -268,7 +310,6 @@ Notes:
 
 | Topic | Status |
 | --- | --- |
-| Import alias wiring (`imports` map, `customConditions`, Jest) | Proposed |
 | Migration runner language (TypeScript or plain JavaScript) | Proposed (TypeScript) |
 | Migration npm scripts and runner | Deferred until the runner exists |
 | CI details (Node version, PostgreSQL service) | Open |
