@@ -23,6 +23,8 @@
     "incremental": true,
     "noEmitOnError": true,
 
+    
+    "customConditions": ["development"],
     "types": ["node"]
   },
   "include": ["src/**/*.ts"],

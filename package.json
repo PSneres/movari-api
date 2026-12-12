@@ -9,10 +9,41 @@
   },
   "private": true,
   "main": "dist/server.js",
+  "imports": {
+    "#env": {
+      "development": "./src/configs/env.js",
+      "default": "./dist/configs/env.js"
+    },
+    "#database/*": {
+      "development": "./src/database/*.js",
+      "default": "./dist/database/*.js"
+    },
+    "#errors/*": {
+      "development": "./src/errors/*.js",
+      "default": "./dist/errors/*.js"
+    },
+    "#middlewares/*": {
+      "development": "./src/middlewares/*.js",
+      "default": "./dist/middlewares/*.js"
+    },
+    "#health/*": {
+      "development": "./src/modules/health/health.*.js",
+      "default": "./dist/modules/health/health.*.js"
+    },
+    "#utils/*": {
+      "development": "./src/utils/*.js",
+      "default": "./dist/utils/*.js"
+    },
+    "#types/*": {
+      "development": "./src/types/*.js",
+      "default": "./dist/types/*.js"
+    }
+  },
   "scripts": {
     "dev": "tsx watch --conditions=development src/server.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
+    "build:start": "npm run build && npm start",
     "typecheck": "tsc -p tsconfig.test.json --noEmit",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
@@ -41,6 +72,7 @@
     "@types/jest": "^30.0.0",
     "@types/node": "^24.0.0",
     "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
     "@types/swagger-ui-express": "^4.1.8",
     "eslint": "^10.16.0",

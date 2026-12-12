@@ -4,6 +4,15 @@ module.exports = {
   roots: ['<rootDir>/tests'],
   testMatch: ['**/*.test.ts'],
   moduleFileExtensions: ['ts', 'js', 'json', 'node'],
+  moduleNameMapper: {
+    '^#env$': '<rootDir>/src/configs/env.ts',
+    '^#database/(.*)$': '<rootDir>/src/database/$1',
+    '^#errors/(.*)$': '<rootDir>/src/errors/$1',
+    '^#middlewares/(.*)$': '<rootDir>/src/middlewares/$1',
+    '^#health/(.*)$': '<rootDir>/src/modules/health/health.$1',
+    '^#utils/(.*)$': '<rootDir>/src/utils/$1',
+    '^#types/(.*)$': '<rootDir>/src/types/$1',
+  },
   transform: {
     '^.+\\.ts$': [
       'ts-jest',
