@@ -1,4 +1,10 @@
-import HttpError from "#errors/http-error";
+import AppError from "#errors/app-error";
+
+export class HttpError extends AppError {
+    constructor(message: string, public status: number) {
+        super(message);
+    }
+}
 
 export class BadRequestError extends HttpError {
     constructor(message: string) {

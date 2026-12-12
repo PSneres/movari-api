@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction } from "express";
-import HttpError from "#errors/http-error";
+import { HttpError } from "#errors/http-errors";
 
 export default function errorHandler(err: Error, _req: Request, res: Response, _next: NextFunction) {
   if (err instanceof HttpError) {
