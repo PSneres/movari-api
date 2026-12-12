@@ -1,10 +1,15 @@
+import { EnvironmentVariableError } from "#errors/configuration-errors";
 import * as z from "zod";
 
-process.loadEnvFile();
-
+try {
+  process.loadEnvFile();
+} catch (err) {
+  if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+}
 const portSchema = z.coerce.number().int().min(1).max(65535);
+const databaseUrlSchema = z.url().refine((value) => value.startsWith("postgres://") || value.startsWith("postgresql://"));
 
-export function getPORT(): number {
+export function getPort(): number {
     const envPort = process.env.PORT;
 
     if (!envPort) return 3000;
@@ -12,7 +17,19 @@ export function getPORT(): number {
     const result = portSchema.safeParse(envPort);
 
     if (!result.success) {
-        throw new Error("Invalid PORT environment variable.");
+        throw new EnvironmentVariableError("Invalid PORT environment variable.");
+    }
+
+    return result.data;
+}
+
+export function getDatabaseUrl(): string {
+    const envDatabaseUrl = process.env.DATABASE_URL;
+
+    const result = databaseUrlSchema.safeParse(envDatabaseUrl);
+
+    if (!result.success) {
+        throw new EnvironmentVariableError("Invalid DATABASE_URL environment variable.");
     }
 
     return result.data;
