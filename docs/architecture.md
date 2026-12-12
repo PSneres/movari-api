@@ -1,0 +1,274 @@
+# Movari — Architecture
+
+| Document | Details |
+| --- | --- |
+| Version | 0.19 |
+| Status | Initial architecture draft; items marked **Proposed** are not final |
+| Scope | Movari API (private demonstration backend) |
+| Database | PostgreSQL 15 or later |
+| Related documents | [Requirements](requirements.md) · [Business Rules](business-rules.md) · [Database](database.md) |
+
+This document describes how the Movari API is organized and how its main technical concerns are handled. It records confirmed decisions and marks open items explicitly. The project base exists (`app.ts`, `server.ts`, dependencies and build configuration); routes and business features are not implemented yet.
+
+## 1. Context
+
+- The API is private: it serves the private demonstration client and is not an open API for third-party requests. A separate public API, if ever created, would be a different project surface.
+- No URL versioning is used (confirmed). Endpoints use the `/api` prefix (proposed).
+- The MVP runs as a single instance. Temporary codes, idempotency keys and rate-limit counters are held in application memory and are lost on restart (accepted).
+- PostgreSQL 15+ is accessed with explicit SQL through `pg`. No ORM.
+
+## 2. Layers and project structure
+
+| Layer | Responsibility |
+| --- | --- |
+| Routes | Declare paths, attach middleware and call controllers. No business logic. |
+| Controllers | Translate HTTP input/output, choose status codes, call a service or a repository. |
+| Services | Optional. Used when a use case needs a transaction, multiple repositories or non-trivial rules. Simple cases may go from controller to repository. |
+| Repositories | Execute SQL and map rows. Never decide business rules. Accept a pool or a transaction client. |
+| Middleware | Authentication, validation, idempotency, rate limiting and central error handling. |
+| Errors | Typed error classes (section 3). |
+| Config | Environment parsing and validation at startup. |
+| Database | Connection pool and transaction helper. |
+
+**Layout** (feature modules, confirmed):
+
+```
+movari-api/
+  docs/
+  migrations/
+  scripts/migrate.ts
+  tests/
+  src/
+    app.ts
+    server.ts
+    configs/env.ts
+    db/pool.ts
+    db/transaction.ts
+    errors/
+    middleware/
+    modules/
+      auth/
+        auth.routes.ts
+        auth.controllers.ts
+        auth.services.ts
+        auth.repositories.ts
+      health/
+        health.routes.ts
+      products/
+        products.routes.ts
+        products.controllers.ts
+        products.services.ts
+        products.repositories.ts
+      ...
+  package.json
+  tsconfig.json
+  tsconfig.test.json
+  jest.config.js
+  eslint.config.js
+  .env.example
+```
+
+`src/` is the compiled source root (`rootDir`); `dist/` is generated. `migrations/` holds the numbered SQL files, `tests/` holds the Jest suite and `scripts/` holds tooling that runs outside the application; none of them is compiled into the build. Each feature lives in its own folder under `src/modules/`, and every file is prefixed with the feature name. This avoids generic names such as `service.ts` and makes imports explicit. The feature folders cover auth, users, companies, members, categories, products and movements, plus a health route. A service file is created only when justified; it is not mandatory per feature.
+
+**npm scripts** (confirmed; `package.json` holds the authoritative list and `package-lock.json` is committed):
+
+| Script | Command | Purpose |
+| --- | --- | --- |
+| `dev` | `tsx watch --conditions=development src/server.ts` | Development server with reload, resolving TypeScript sources |
+| `build` | `tsc -p tsconfig.json` | Compile `src/` to `dist/` |
+| `start` | `node dist/server.js` | Run the compiled build |
+| `typecheck` | `tsc -p tsconfig.test.json --noEmit` | Check the types of `src/`, `tests/` and `scripts/` |
+| `lint` | `eslint .` | Lint the project |
+| `lint:fix` | `eslint . --fix` | Lint and apply safe fixes |
+| `test` | `jest` | Run the suite once |
+| `test:watch` | `jest --watch` | Run the suite in watch mode |
+| `test:coverage` | `jest --coverage` | Run the suite with a coverage report |
+| `verify` | `npm run typecheck && npm run lint && npm run test` | Single command used by the pre-push hook and CI |
+
+Coverage is run on demand through `test:coverage` and is not part of `verify`, because it is slower and does not change pass or fail. There is no `clean` script: `dist/` is disposable, and stale files can be deleted manually in the rare case they matter at this project size.
+
+**Module resolution** (confirmed): development runs the TypeScript sources and production runs the compiled JavaScript, selected through Node subpath imports with two conditions. The `package.json` map is:
+
+```json
+"imports": {
+  "#app/*": {
+    "development": "./src/*",
+    "default": "./dist/*"
+  }
+}
+```
+
+Code imports through the alias, for example `import { env } from '#app/configs/env'`. With `--conditions=development`, `tsx` resolves it to `src/`; plain `node` uses `default` and resolves it to `dist/`. Relative imports are not affected by conditions.
+
+Requirements for this wiring:
+
+- `tsconfig.json` needs `"customConditions": ["development"]` (valid with `NodeNext`) so the compiler resolves the same alias during `typecheck` and `build`.
+- Jest needs `customExportConditions: ["development", "node"]`, or a `moduleNameMapper` entry as a fallback, so `tests/` resolves the alias the same way.
+- The alias covers `#app/...` specifiers; same-folder files keep relative imports.
+- The package stays CommonJS (no `"type": "module"`). ESM would require explicit `.js` in the specifiers and makes the `src`/`dist` mapping stricter.
+- The condition name is chosen by the project; it must match in the `imports` map and in the `--conditions` flag.
+
+The migration runner will be written later as `scripts/migrate.ts`, outside `src/`, so it is never compiled into `dist/`. It is invoked with `tsx`, and its npm scripts will be added together with the runner. `tsconfig.test.json` includes `scripts/` so the tooling is still type-checked.
+
+## 3. Error handling
+
+Errors are thrown as classes. The class defines the HTTP status and the application code; the constructor receives only the message.
+
+| Class | Status | Code |
+| --- | ---: | --- |
+| `BadRequestError` | 400 | `BAD_REQUEST` |
+| `UnauthorizedError` | 401 | `UNAUTHORIZED` |
+| `ForbiddenError` | 403 | `FORBIDDEN` |
+| `NotFoundError` | 404 | `NOT_FOUND` |
+| `ConflictError` | 409 | `CONFLICT` |
+| `TooManyRequestsError` | 429 | `TOO_MANY_REQUESTS` |
+
+- Validation failures (Zod) are converted to `BadRequestError`.
+- The central error middleware returns `{ "code": "...", "message": "..." }` (confirmed).
+- The constructor always receives a single message string, never an object: `throw new BadRequestError('Product name is required')`. The class itself defines `status` and `code`.
+- Unexpected errors become a generic 500 response; the real cause is logged, never returned.
+- Every reversal failure returns the same generic message regardless of cause; details go to the log only (BR-REV-015).
+- A repeated idempotency key returns status 409 with code `IDEMPOTENCY_KEY_REUSED` (confirmed).
+
+## 4. Database access and transactions
+
+- A single `pg.Pool` is created at startup from `DATABASE_URL`.
+- `withTransaction(callback)` acquires a client, runs `BEGIN`, passes the client, commits on success and rolls back on error; the client is always released.
+- Repositories accept either the pool or the transaction client, so a use case can compose several writes atomically.
+- Product rows involved in a movement or reversal are locked with `SELECT ... FOR UPDATE` in ascending `id` order to avoid deadlocks.
+- Timestamps come from `clock_timestamp()` in the database, after locks are acquired where ordering matters (OD-023).
+- SQL is written explicitly. No query builder or ORM is adopted.
+
+## 5. Migrations
+
+A migration is a versioned SQL script that changes the database schema. Applying migrations in order, from an empty database, must reproduce the complete schema; the runner records which files were already applied.
+
+The approach is confirmed: numbered SQL files applied by a small runner invoked through an npm script (for example, `npm run migrations`). The runner uses `pg` and its own tracking table; no migration library or ORM is required. It will be written later as `scripts/migrate.ts`, outside `src/`, and invoked with `tsx`; it is tooling, not part of the application, so it is not included in the build. TypeScript is the proposed language for the runner (see below).
+
+- Files are ordered and are never edited after being applied; any change becomes a new migration.
+- The runner applies pending files in order and records each one.
+- The same mechanism prepares the test database and CI.
+- Migrations are forward-only: corrections are made with new migrations (confirmed).
+- The runner reads `DATABASE_URL` and, with `--env=test`, loads `.env.test` with `process.loadEnvFile()`, so the npm script never needs platform-specific inline variables.
+- Runner behaviour: it ensures the tracking table exists, reads `migrations/*.sql`, sorts by filename and skips the ones already recorded. Each pending file runs inside its own transaction with the tracking insert; on failure the transaction rolls back, the runner stops and exits non-zero. Only whole files are transactional, so statements that cannot run inside a transaction (such as `CREATE INDEX CONCURRENTLY`) are avoided in the initial schema.
+
+A migration library would add a dependency and its own conventions for a small, explicit schema. An ORM would hide the SQL needed for row locks, composite foreign keys and partial indexes. Neither is adopted.
+
+Language of the runner (proposed): TypeScript, executed with `tsx`. It is not a requirement: a plain `scripts/migrate.js` run with `node` would work and would not need `tsx`. TypeScript is preferred because the project already uses it, the runner shares the environment parsing and `pg` types, and `tsconfig.test.json` type-checks it. Either way the runner stays outside `src/` and outside the build.
+
+## 6. Configuration
+
+- Configuration comes from environment variables, validated at startup with Zod; the application refuses to start with invalid or missing values.
+- `.env` is local and ignored by version control. `.env.example` documents the variables in use and is committed, growing with each feature. `package-lock.json` is committed so installs are reproducible.
+- Environment loading uses `process.loadEnvFile()` on Node 24; `dotenv` is not used. Loading happens inside `configs/env.ts` before Zod parses the values, so module import order does not affect it.
+- Planned variables (confirmed names): `NODE_ENV`, `PORT`, `DATABASE_URL`, `JWT_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `CORS_ORIGIN`, `IDEMPOTENCY_TTL_MS`.
+- A single `DATABASE_URL` is used for now, pointing to the Neon test database; production will switch the same variable. While development and tests share that database, test cleanup is destructive. Before that matters, a second Neon branch (or a second variable) separates them.
+- Secrets are never logged or returned.
+
+## 7. Authentication and security
+
+Confirmed:
+
+- Passwords are hashed with Argon2id.
+- Authentication uses a signed JWT in an `HttpOnly` cookie, valid for seven days, renewed at most once per day on use.
+- Tokens carry the user identifier; the server checks that the account still exists, the authorization, and `users.password_changed_at` on each request.
+- Logout removes the cookie. Password change or recovery invalidates older tokens.
+- Temporary codes live in memory with the durations and attempt limits in BR-USR-012 to BR-USR-015.
+
+Security specifics (confirmed):
+
+| Topic | Decision |
+| --- | --- |
+| Cookie name | `movari_token` |
+| Cookie attributes | `HttpOnly`, `SameSite=Lax`, `Secure`, `Path=/api`, max age of seven days (604800 seconds) |
+| Local HTTPS | `Secure` stays enabled in every environment; local development uses `localhost`, where modern browsers accept Secure cookies over http. A different local host requires real HTTPS (mkcert or a development proxy). |
+| CSRF | `SameSite=Lax` plus an explicit CORS allowlist; the residual risk (same-site subdomain or legacy browser) is documented and accepted |
+| CORS | Only the configured client origin, with credentials allowed; `Idempotency-Key` is an allowed request header |
+| Email normalization | Trim and lowercase before storing and looking up; Zod applies the same normalization to input (confirmed) |
+| Password policy | Minimum 8 and maximum 72 characters, no composition rules |
+| Password hashing | Argon2id with 19 MiB of memory, 2 iterations and parallelism 1 as the initial parameters |
+| Rate limits | Codes: 3 attempts per minute. Login: 10 per minute per IP and email. Registration: 5 per hour per IP. Authenticated requests: 120 per minute per user |
+| Rate-limit implementation | `express-rate-limit` with its in-memory store; single instance |
+| Transport | HTTPS in production behind a reverse proxy; `trust proxy` enabled for the client IP |
+
+## 8. Idempotency
+
+Confirmed design:
+
+- The client sends an `Idempotency-Key` UUID on state-changing authenticated requests.
+- Keys are scoped per user and stored in memory with a one-minute lifetime after success; the in-progress state prevents concurrent duplicates.
+- Failure releases the key; success keeps it for one minute and repeats are rejected.
+- Keys are lost on restart and are not shared across instances.
+
+Confirmed: the repeated-request response uses status 409 with code `IDEMPOTENCY_KEY_REUSED`; the original result is not returned.
+
+## 9. Movements and reversals
+
+- A movement contains 1 to 100 operations and is atomic.
+- Entries are processed before exits for each product, regardless of submission order.
+- Involved products are locked and the balance is validated; negative stock is rejected.
+- A reversal is a new `stock_movements` row with `original_movement_id` set; the original is never changed.
+- Only two situations skip an operation (both confirmed): the product is currently removed, or its latest restoration is at or after the original movement timestamp. Any other failure aborts the whole reversal with a generic error.
+- Skipped operations are not stored as items and are not listed in the reversal response; the client displays only the operations actually applied. They remain identifiable by comparing the original items with the applied inverse items (confirmed).
+
+## 10. Testing
+
+- Jest and Supertest, against a real PostgreSQL test database (Neon only for tests, per the stack decision).
+- The tooling configuration exists: `jest.config.js` (ts-jest, diagnostics off, `customExportConditions` for the development import condition) and `eslint.config.js` (flat config with `typescript-eslint`). `tsconfig.test.json` overrides the parent `exclude` so `tests/` is type-checked.
+- Tests are written in TypeScript (confirmed). Type checking is a separate step using `tsc --noEmit` with `tsconfig.test.json`, so Jest can run without type diagnostics; the pre-push hook and CI run both.
+- The target is a dedicated test database, separate from development and production. For now the single Neon database is shared between development and tests, which is accepted while there is no data to preserve; the split becomes required before the suite and development data coexist.
+- Migrations run before the suite; each test starts from a known state. Two cleanup strategies are allowed and chosen per test: truncating the tables between tests (the default) and wrapping a test in a transaction that is rolled back (only when it is safe and useful). Tests that need real concurrency use independent connections and are not wrapped in a single transaction (confirmed).
+- Unit tests cover isolated rules that do not need a database.
+- CI runs on pushes and pull requests, executing type checking and the suite against a PostgreSQL service with the same migration runner. A local pre-push hook runs the same checks before the push (confirmed).
+
+## 11. API documentation
+
+- The specification is a manually written `docs/openapi.yaml`, updated whenever endpoints, parameters, schemas, status codes or authentication change. It is written incrementally as endpoints are implemented and each change is reported.
+- Swagger UI is served with `swagger-ui-express` at `/docs` (confirmed), allowing requests to be executed in the browser.
+- There is no version segment in the paths.
+
+## 12. Dependencies
+
+Every dependency must have a concrete role. The importance column runs from 0 to 10 and refers to the current architecture, not to the package in general.
+
+| Package | Scope | Role | Importance |
+| --- | --- | --- | ---: |
+| `express` | runtime | HTTP framework: routing, middleware and error handling | 10 |
+| `pg` | runtime | PostgreSQL driver used by the pool, transactions, repositories and the migration runner | 10 |
+| `argon2` | runtime | Argon2id password hashing (section 7) | 10 |
+| `zod` | runtime | Input validation and environment parsing | 9 |
+| `jsonwebtoken` | runtime | Signs and verifies the session JWT | 9 |
+| `cors` | runtime | Origin allowlist with credentials for the private client | 8 |
+| `express-rate-limit` | runtime | Login, code and general rate limits | 8 |
+| `pino` | runtime | Structured JSON logs | 8 |
+| `nodemailer` | runtime | Sends the temporary codes by SMTP | 7 |
+| `cookie-parser` | runtime | Reads the `movari_token` cookie | 6 |
+| `swagger-ui-express` | runtime | Serves the specification at `/docs` | 6 |
+| `supertest` | development | HTTP assertions in integration tests | 7 |
+| `typescript` | development | Compiler and type checker | 10 |
+| `@types/node` | development | Types for the Node runtime | 10 |
+| `jest` | development | Test runner | 9 |
+| `@types/express` | development | Types for Express | 9 |
+| `ts-jest` | development | Runs the TypeScript tests | 8 |
+| `tsx` | development | Runs TypeScript in development and for the migration runner | 8 |
+| `typescript-eslint` | development | TypeScript rules for ESLint | 7 |
+| `eslint` | development | Static analysis | 7 |
+| `@types/cookie-parser`, `@types/cors`, `@types/nodemailer`, `@types/supertest` | development | Types for the matching runtime packages | 6-7 |
+| `@types/jest` | development | Jest globals in the test project | 6 |
+| `@types/swagger-ui-express` | development | Types for the Swagger UI integration | 5 |
+
+Notes:
+
+- `colors` and `dotenv` are not dependencies. `pino` covers logging (ANSI codes would pollute log files) and Node 24 loads the environment natively with `process.loadEnvFile()`.
+- `supertest` is test-only and therefore a development dependency; `@types/*` follow the same rule.
+- `@types/node` must match the Node major used in development, CI and production; the current runtime is Node 24, so the types are `^24`.
+- npm 11 blocks install scripts until they are approved in the `allowScripts` list. The list must cover `argon2` (native binding, runtime), `esbuild` (used by `tsx`) and `@parcel/watcher` (Jest watch mode, through `jest-haste-map`). `@scarf/scarf` is denied: it comes from `swagger-ui-dist` and only reports telemetry, so skipping it has no functional effect. The approved list is committed with `package.json`, otherwise CI installs the native modules without building them.
+
+## 13. Pending architecture decisions
+
+| Topic | Status |
+| --- | --- |
+| Import alias wiring (`imports` map, `customConditions`, Jest) | Proposed |
+| Migration runner language (TypeScript or plain JavaScript) | Proposed (TypeScript) |
+| Migration npm scripts and runner | Deferred until the runner exists |
+| CI details (Node version, PostgreSQL service) | Open |
