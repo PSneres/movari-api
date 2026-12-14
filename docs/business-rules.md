@@ -2,7 +2,7 @@
 
 | Document | Details |
 | --- | --- |
-| Version | 0.17 |
+| Version | 0.18 |
 | Status | Revised MVP specification; open decisions remain |
 | Related document | [Software Requirements](requirements.md) |
 
@@ -169,7 +169,7 @@ Related requirements: FR-CAT-001–004.
 
 Restoration preserves existing product metadata. The demonstration client advises the user to review and update product details (including minimum stock) separately if necessary.
 
-Related requirements: FR-PRD-001–010, FR-NTF-006.
+Related requirements: FR-PRD-001–010.
 
 ## 7. Stock management
 
@@ -237,7 +237,7 @@ Under the entry-before-exit rule, the projected balance is:
 | BR-MOV-019 | Historical movements remain accessible when products are removed or members lose company access. |
 | BR-MOV-020 | Preserve the stock balance before and after each operation to support auditing. |
 | BR-MOV-021 | Movement and restoration timestamps record the actual instant of the write, taken after the affected product rows are locked, so that recorded order matches the order in which operations were applied. |
-| BR-MOV-021 | Historical operations preserve the product name as recorded when the operation occurred. Later renaming must not rewrite historical names. |
+| BR-MOV-022 | Historical operations preserve the product name as recorded when the operation occurred. Later renaming must not rewrite historical names. |
 
 Related requirements: FR-MOV-001–010, NFR-DAT-002–003, NFR-REL-001, NFR-AUD-001.
 
@@ -255,7 +255,7 @@ Related requirements: FR-MOV-001–010, NFR-DAT-002–003, NFR-REL-001, NFR-AUD-
 | BR-REV-008 | If any eligible operation would violate stock constraints, the entire reversal fails. Skipped operations are not treated as failures. |
 | BR-REV-009 | A reversal records the acting user's name as captured at creation, without a direct user or membership reference. |
 | BR-REV-010 | The reversal date is the creation time of the reversal record; no separate reversal date is stored. |
-| BR-REV-010 | Reversal records cannot themselves be reversed. |
+| BR-REV-016 | Reversal records cannot themselves be reversed. |
 | BR-REV-011 | If all original operations are skipped, the reversal is rejected without creating an empty record. |
 | BR-REV-012 | A completed reversal is final; skipped operations are not subsequently applied, even if a product is restored. |
 | BR-REV-013 | Automatic lifecycle movements are outside the MVP. |

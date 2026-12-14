@@ -2,7 +2,7 @@
 
 | Document | Details |
 | --- | --- |
-| Version | 0.24 |
+| Version | 0.27 |
 | Status | Initial architecture draft; items marked **Proposed** are not final |
 | Scope | Movari API (private demonstration backend) |
 | Database | PostgreSQL 15 or later |
@@ -48,10 +48,15 @@ movari-api/
       events.ts
     errors/
     middlewares/
+      error-handler.middleware.ts
+      json-parser.middleware.ts
+      not-found.middleware.ts
     types/
+      AppEnvironment.ts
       Result.ts
       Transaction-callback.ts
     utils/
+      logger.ts
       string-utils.ts
     modules/
       auth/
@@ -66,6 +71,8 @@ movari-api/
         products.controllers.ts
         products.services.ts
         products.repositories.ts
+        products.schemas.ts
+        products.validate.ts
       ...
   package.json
   tsconfig.json
@@ -78,6 +85,8 @@ movari-api/
 `src/` is the compiled source root (`rootDir`); `dist/` is generated. `migrations/` holds the numbered SQL files, `tests/` holds the Jest suite and `scripts/` holds tooling that runs outside the application; none of them is compiled into the build. Each feature lives in its own folder under `src/modules/`, and every file is prefixed with the feature name. This avoids generic names such as `service.ts` and makes imports explicit. The feature folders cover auth, users, companies, members, categories, products and movements, plus a health route. A service file is created only when justified; it is not mandatory per feature.
 
 **Resource loading and not found** (confirmed): a lookup returns the row or throws `NotFoundError`; helpers such as `getProductOrFail(id)` live in the service or repository, so controllers never repeat an existence check before fetching. Middleware does not run existence-only checks. A loader is used only when several handlers need the same row; it loads the row once and attaches it to the request. Company-scoped lookups verify membership as part of the same operation. State-changing operations (stock movements, reversals, product removal and restoration) load and lock the row inside the transaction instead of trusting a value attached earlier. Single-statement writes may use `RETURNING` or the affected row count instead of a prior lookup.
+
+**Validation** (confirmed): every module that accepts input has two files. `<feature>.schemas.ts` holds the Zod schemas for the module's operations. `<feature>.validate.ts` holds the middleware that applies them to body, params and query before the controller runs; a failed parse becomes `BadRequestError` carrying a single message, because the error body has only `code` and `message`. Parsed values are exposed through `res.locals` instead of being assigned back to `req`, because `req.query` is a getter without a setter in Express 5; controllers read the validated values from `res.locals`. Modules without input (such as `health`) have neither file.
 
 **npm scripts** (confirmed; `package.json` holds the authoritative list and `package-lock.json` is committed):
 
@@ -145,11 +154,11 @@ Requirements for this wiring:
 - The condition name is chosen by the project; it must match in the `imports` map and in the `--conditions` flag.
 - Aliases are declared once in `package.json`; a new top-level folder or feature needs a new entry, while new files inside an existing folder are covered by its pattern.
 
-The migration runner will be written later as `scripts/migrate.ts`, outside `src/`, so it is never compiled into `dist/`. It is invoked with `tsx`, and its npm scripts will be added together with the runner. `tsconfig.test.json` includes `scripts/` so the tooling is still type-checked.
+The migration runner lives at `scripts/migrate.ts`, outside `src/`, so it is never compiled into `dist/`. It is invoked with `tsx` through `npm run db:migrate`, and `tsconfig.test.json` includes `scripts/` so the tooling is still type-checked.
 
 ## 3. Error handling
 
-Errors are thrown as classes. `AppError` is the base class: it stores the application `code`, derived from the class name in screaming snake case (`BadRequestError` becomes `BAD_REQUEST_ERROR`), and its constructor receives only the message. `HttpError` extends `AppError` and adds the HTTP `status`. Errors returned to clients extend `HttpError`; internal errors (configuration and database) extend `AppError` directly and are never sent with a status.
+Errors are thrown as classes. `AppError` is the base class: it stores the application `code`, derived from the class name in screaming snake case (`BadRequestError` becomes `BAD_REQUEST_ERROR`), and logs the error when it is created, using the optional log level (default `error`). `HttpError` extends `AppError` and adds the HTTP `status`. Errors returned to clients extend `HttpError`; database errors extend `AppError` directly and are never sent with a status. Configuration errors extend `Error` directly and derive the `code` the same way: they are independent of `AppError` so that `configs/env.ts` does not depend on the logger, which itself depends on the environment.
 
 | Class | Parent | Status | Code |
 | --- | --- | ---: | --- |
@@ -159,22 +168,22 @@ Errors are thrown as classes. `AppError` is the base class: it stores the applic
 | `NotFoundError` | `HttpError` | 404 | `NOT_FOUND_ERROR` |
 | `ConflictError` | `HttpError` | 409 | `CONFLICT_ERROR` |
 | `TooManyRequestsError` | `HttpError` | 429 | `TOO_MANY_REQUESTS_ERROR` |
-| `ConfigurationError` | `AppError` | — | `CONFIGURATION_ERROR` |
+| `ConfigurationError` | `Error` | — | `CONFIGURATION_ERROR` |
 | `EnvironmentVariableError` | `ConfigurationError` | — | `ENVIRONMENT_VARIABLE_ERROR` |
 | `DatabaseError` | `AppError` | — | `DATABASE_ERROR` |
 | `DatabaseConnectionError` | `DatabaseError` | — | `DATABASE_CONNECTION_ERROR` |
 | `DatabaseQueryError` | `DatabaseError` | — | `DATABASE_QUERY_ERROR` |
 
-- Validation failures (Zod) are converted to `BadRequestError`.
+- Validation failures (Zod) are converted to `BadRequestError` by the module's `<feature>.validate.ts` middleware, built from `<feature>.schemas.ts` (section 2).
 - The central error middleware returns `{ "code": "...", "message": "..." }` (confirmed) and handles only `HttpError`; any other error becomes the generic 500 response.
-- The constructor always receives a single message string, never an object: `throw new BadRequestError('Product name is required')`. The class hierarchy defines `code` and `status`.
+- Concrete errors receive a single message string, never an object: `throw new BadRequestError('Product name is required')`. The class hierarchy defines `code` and `status`; only `AppError` also accepts the optional log level.
 - Unexpected errors become a generic 500 response with code `INTERNAL_ERROR`; the real cause is logged, never returned.
 - Every reversal failure returns the same generic message regardless of cause; details go to the log only (BR-REV-015).
 - A repeated idempotency key returns status 409 with code `IDEMPOTENCY_KEY_REUSED`, raised by a dedicated `ConflictError` subclass.
 
 ## 4. Database access and transactions
 
-- A single `pg.Pool` is created lazily on first use from `DATABASE_URL` (validated by `configs/env.ts`) and reused, with a five-second connection timeout. Pool-level errors are surfaced as `DatabaseError`.
+- A single `pg.Pool` is created lazily on first use from `DATABASE_URL` (validated by `configs/env.ts`) and reused, with a five-second connection timeout. Pool-level errors are logged by the `error` listener instead of crashing the process.
 - `withTransaction(callback)` acquires a client, runs `BEGIN`, passes the client to the callback and commits when it returns a successful `Result`; a failed `Result` rolls back and is returned, and a thrown error rolls back and becomes a `DatabaseQueryError`. The client is always released.
 - Repositories accept either the pool or the transaction client, so a use case can compose several writes atomically.
 - Product rows involved in a movement or reversal are locked with `SELECT ... FOR UPDATE` in ascending `id` order to avoid deadlocks.
@@ -185,25 +194,25 @@ Errors are thrown as classes. `AppError` is the base class: it stores the applic
 
 A migration is a versioned SQL script that changes the database schema. Applying migrations in order, from an empty database, must reproduce the complete schema; the runner records which files were already applied.
 
-The approach is confirmed: numbered SQL files applied by a small runner invoked through an npm script (for example, `npm run migrations`). The runner uses `pg` and its own tracking table; no migration library or ORM is required. It will be written later as `scripts/migrate.ts`, outside `src/`, and invoked with `tsx`; it is tooling, not part of the application, so it is not included in the build. TypeScript is the proposed language for the runner (see below).
+The approach is confirmed: numbered SQL files applied by a small runner invoked through `npm run db:migrate`. The runner lives in `scripts/migrate.ts`, uses `pg` and its own tracking table (`schema_migrations`), and needs no migration library or ORM. It is tooling, not part of the application, so it is not included in the build.
 
 - Files are ordered and are never edited after being applied; any change becomes a new migration.
 - The runner applies pending files in order and records each one.
 - The same mechanism prepares the test database and CI.
 - Migrations are forward-only: corrections are made with new migrations (confirmed).
-- The runner reads `DATABASE_URL` and, with `--env=test`, loads `.env.test` with `process.loadEnvFile()`, so the npm script never needs platform-specific inline variables.
+- The runner reads `DATABASE_URL` through `configs/env.ts`, so the same validation applies. Loading `.env.test` with `--env=test` is planned together with the test database split and is not implemented yet.
 - Runner behaviour: it ensures the tracking table exists, reads `migrations/*.sql`, sorts by filename and skips the ones already recorded. Each pending file runs inside its own transaction with the tracking insert; on failure the transaction rolls back, the runner stops and exits non-zero. Only whole files are transactional, so statements that cannot run inside a transaction (such as `CREATE INDEX CONCURRENTLY`) are avoided in the initial schema.
 
 A migration library would add a dependency and its own conventions for a small, explicit schema. An ORM would hide the SQL needed for row locks, composite foreign keys and partial indexes. Neither is adopted.
 
-Language of the runner (proposed): TypeScript, executed with `tsx`. It is not a requirement: a plain `scripts/migrate.js` run with `node` would work and would not need `tsx`. TypeScript is preferred because the project already uses it, the runner shares the environment parsing and `pg` types, and `tsconfig.test.json` type-checks it. Either way the runner stays outside `src/` and outside the build.
+Language of the runner (confirmed): TypeScript, executed with `tsx` through `npm run db:migrate`. The project already uses TypeScript, the runner shares the environment parsing and `pg` types, and `tsconfig.test.json` type-checks it. The runner stays outside `src/` and outside the build.
 
 ## 6. Configuration
 
-- Configuration comes from environment variables, validated at startup with Zod; the application refuses to start with invalid or missing values.
+- Configuration comes from environment variables, validated with Zod: `PORT` at startup and `DATABASE_URL` when the pool is created; an invalid value stops the process through `EnvironmentVariableError`.
 - `.env` is local and ignored by version control. `.env.example` documents the variables in use and is committed, growing with each feature. `package-lock.json` is committed so installs are reproducible.
 - Environment loading uses `process.loadEnvFile()` on Node 24; `dotenv` is not used. Loading happens inside `configs/env.ts` before Zod parses the values, so module import order does not affect it.
-- Planned variables (confirmed names): `NODE_ENV`, `PORT`, `DATABASE_URL`, `JWT_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `CORS_ORIGIN`, `IDEMPOTENCY_TTL_MS`.
+- Planned variables (confirmed names): `APP_ENV`, `PORT`, `DATABASE_URL`, `JWT_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `CORS_ORIGIN`, `IDEMPOTENCY_TTL_MS`. `APP_ENV` accepts `production`, `development` or `test` and defaults to `production`.
 - A single `DATABASE_URL` is used for now, pointing to the Neon test database; production will switch the same variable. While development and tests share that database, test cleanup is destructive. Before that matters, a second Neon branch (or a second variable) separates them.
 - Secrets are never logged or returned.
 
@@ -261,6 +270,8 @@ Confirmed: the repeated-request response uses status 409 with code `IDEMPOTENCY_
 - The target is a dedicated test database, separate from development and production. For now the single Neon database is shared between development and tests, which is accepted while there is no data to preserve; the split becomes required before the suite and development data coexist.
 - Migrations run before the suite; each test starts from a known state. Two cleanup strategies are allowed and chosen per test: truncating the tables between tests (the default) and wrapping a test in a transaction that is rolled back (only when it is safe and useful). Tests that need real concurrency use independent connections and are not wrapped in a single transaction (confirmed).
 - Unit tests cover isolated rules that do not need a database.
+- The current suite covers unit tests (error hierarchy and codes, environment parsing, string utilities) and HTTP behaviour without a database (health, unknown route, malformed JSON, error-handler contract). Database-backed tests start with the test database split.
+- Jest runs with `APP_ENV=test` through `tests/setup.ts`, registered in `setupFiles`, so the logger stays silent (`levels.test = "silent"`) and no transport worker is opened during the suite. `process.loadEnvFile()` does not overwrite variables already present in the environment, so the setup value wins over `.env`.
 - CI runs on pushes and pull requests, executing type checking and the suite against a PostgreSQL service with the same migration runner. A local pre-push hook runs the same checks before the push (confirmed).
 
 ## 11. API documentation
@@ -310,6 +321,7 @@ Notes:
 
 | Topic | Status |
 | --- | --- |
-| Migration runner language (TypeScript or plain JavaScript) | Proposed (TypeScript) |
-| Migration npm scripts and runner | Deferred until the runner exists |
+| Migration runner language (TypeScript or plain JavaScript) | Confirmed (TypeScript) |
+| Migration npm scripts and runner | Done (`scripts/migrate.ts`, `npm run db:migrate`) |
+| Test database split and `--env=test` loading | Open |
 | CI details (Node version, PostgreSQL service) | Open |
