@@ -1,10 +1,11 @@
 import { Pool } from "pg";
 import { getDatabaseUrl } from "#env";
 import { registerPoolEvents } from "./events";
+import { logger } from "#utils/logger";
 
 let pool: Pool;
 
-export async function getPool({ silence=false } = {}): Promise<Pool> {
+export async function getPool(): Promise<Pool> {
   if (!pool) {
     pool = new Pool({
       connectionString: getDatabaseUrl(),
@@ -13,7 +14,9 @@ export async function getPool({ silence=false } = {}): Promise<Pool> {
 
     registerPoolEvents(pool);
 
-    if (!silence) console.log("Pool created successfully.");
+    const { host, database } = pool.options;
+
+    logger.info({ host, database }, "Database pool created")
   }
   return pool;
 }

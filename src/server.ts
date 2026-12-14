@@ -1,8 +1,9 @@
 import { getPort } from "#env";
 import app from "./app.js";
+import { logger } from "#utils/logger";
 
 const PORT = getPort();
 
 app.listen(PORT, () => {
-  console.log(`Server started on port ${PORT}`)
+  logger.info({ PORT }, "Server started");
 });

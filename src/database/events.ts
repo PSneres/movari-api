@@ -1,8 +1,8 @@
-import { DatabaseError } from "#errors/database-errors";
+import { logger } from "#utils/logger";
 import { Pool } from "pg";
 
 export function registerPoolEvents(pool: Pool) {
   pool.on("error", (err: Error) => {
-        throw new DatabaseError(`DATABASE_POOL_ERROR: ${err.message}`);
+      logger.error({ err }, "Unexpected PostgreSQL pool error")
   });
 }

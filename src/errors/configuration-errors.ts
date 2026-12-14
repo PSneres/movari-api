@@ -1,8 +1,11 @@
-import AppError from "#errors/app-error";
+import { toScreamingSnakeCase } from "#utils/string-utils";
 
-export class ConfigurationError extends AppError {
+export class ConfigurationError extends Error {
+    readonly code: string;
     constructor(message: string) {
         super(message);
+        
+        this.code = toScreamingSnakeCase(new.target.name);
     }
 }
 

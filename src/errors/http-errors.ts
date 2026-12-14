@@ -2,7 +2,7 @@ import AppError from "#errors/app-error";
 
 export class HttpError extends AppError {
     constructor(message: string, public status: number) {
-        super(message);
+        super(message, status >= 500 ? "error" : "warn");
     }
 }
 
