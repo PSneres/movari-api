@@ -3,11 +3,17 @@ import healthRouter from "#health/routes";
 import errorHandler from "#middlewares/error-handler.middleware";
 import notFound from "#middlewares/not-found.middleware";
 import jsonParser from "#middlewares/json-parser.middleware";
+import cookieParser from "cookie-parser";
+import cors from "cors";
+import corsOptions from "./configs/cors-options";
 
 const app = express();
 
+app.set("trust proxy", 1);
+app.use(cors(corsOptions));
+app.use(cookieParser());
 app.use(jsonParser);
-app.use('/health', healthRouter);
+app.use("/api/health", healthRouter);
 app.use(notFound);
 app.use(errorHandler);
 
