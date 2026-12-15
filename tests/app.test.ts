@@ -12,7 +12,7 @@ describe("application wiring", () => {
 
   it("rejects malformed JSON before routing", async () => {
     const response = await request(app)
-      .post("/health")
+      .post("/api/health")
       .set("Content-Type", "application/json")
       .send('{"broken":');
 
@@ -21,7 +21,7 @@ describe("application wiring", () => {
   });
 
   it("falls through to 404 for a valid body on an unsupported method", async () => {
-    const response = await request(app).post("/health").send({ ping: true });
+    const response = await request(app).post("/api/health").send({ ping: true });
 
     expect(response.status).toBe(404);
     expect(response.body.code).toBe("NOT_FOUND_ERROR");
