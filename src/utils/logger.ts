@@ -1,4 +1,3 @@
-
 import { getAppEnvironment } from "#env";
 import type { AppEnvironment } from "#types/AppEnvironment";
 import pino from "pino";
@@ -13,31 +12,40 @@ const levels: Record<AppEnvironment, string> = {
 const currentLevel = levels[appEnv]
 const isDevelopment = appEnv === "development";
 
+const prettyTarget = {
+    target: "pino-pretty",
+    level: "debug",
+    options: {
+        colorize: true,
+        translateTime: "SYS:standard"
+    }
+};
+
+const roolTarget = {
+    target: "pino-roll",
+    level: "info",
+    options: {
+        file: "./logs/app",
+        size: "10m",
+        frequency: "daily",
+        limit: { count: 5 },
+        mkdir: true,
+    },
+}
+
+const transportTargets = { 
+    targets: [
+        ...(isDevelopment ? [prettyTarget] : []),
+        roolTarget
+    ]
+};
+
 export const logger = pino({
     level: currentLevel,
-
-    transport: {
-        // If it’s development, define 2 targets, otherwise, define only one.
-        targets: [
-            ...(isDevelopment ? [{
-                target: "pino-pretty",
-                level: "debug",
-                options: {
-                    colorize: true,
-                    translateTime: "SYS:standard"
-                }
-            }] : []),
-
-            {
-                target: "pino/file",
-                level: isDevelopment ? "debug" : "info",
-                options: {
-                    destination: "./logs/app.log",
-                    mkdir: true
-                }
-            }
-        ]
-    },
+    // Only configure transports outside the test environment.
+    ...(currentLevel !== "silent" && {
+        transport: transportTargets
+    }),
 
     serializers: {
         err: pino.stdSerializers.err
