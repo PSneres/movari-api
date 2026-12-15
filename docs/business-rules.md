@@ -2,7 +2,7 @@
 
 | Document | Details |
 | --- | --- |
-| Version | 0.18 |
+| Version | 0.19 |
 | Status | Revised MVP specification; open decisions remain |
 | Related document | [Software Requirements](requirements.md) |
 
@@ -35,6 +35,8 @@ Names in the domain must not exceed 255 characters.
 | BR-USR-019 | When an email cannot be sent, the operation that depends on it (email verification, password recovery, password change, account deletion) fails with a generic message telling the user that it cannot continue now. No attempt is consumed, the account keeps working normally, and account registration itself never fails because of email delivery. |
 | BR-USR-020 | Email verification is optional and exists only for account security: it is the condition for password recovery. Codes for password change and account deletion are sent to the registered email address even if unverified. The risk that such an address is mistyped or belongs to someone else is accepted. |
 | BR-USR-021 | Passwords must contain between 8 and 72 characters. No composition rules (uppercase, digits, symbols) are required. |
+| BR-USR-022 | Registration authenticates the new account immediately by setting the session cookie; a separate login is not required. |
+| BR-USR-023 | A successful password recovery changes the password and establishes a new authenticated session for that user. |
 
 Related requirements: FR-AUTH-001–004, FR-USR-001–002.
 

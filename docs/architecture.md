@@ -2,18 +2,18 @@
 
 | Document | Details |
 | --- | --- |
-| Version | 0.27 |
+| Version | 0.28 |
 | Status | Initial architecture draft; items marked **Proposed** are not final |
 | Scope | Movari API (private demonstration backend) |
 | Database | PostgreSQL 15 or later |
 | Related documents | [Requirements](requirements.md) · [Business Rules](business-rules.md) · [Database](database.md) |
 
-This document describes how the Movari API is organized and how its main technical concerns are handled. It records confirmed decisions and marks open items explicitly. The project base exists (`app.ts`, `server.ts`, dependencies and build configuration); routes and business features are not implemented yet.
+This document describes how the Movari API is organized and how its main technical concerns are handled. It records confirmed decisions and marks open items explicitly. The project base exists (`app.ts`, `server.ts`, dependencies and build configuration) and the auth core is being implemented as the first feature module; the remaining business features are not implemented yet.
 
 ## 1. Context
 
 - The API is private: it serves the private demonstration client and is not an open API for third-party requests. A separate public API, if ever created, would be a different project surface.
-- No URL versioning is used (confirmed). Endpoints use the `/api` prefix (proposed).
+- No URL versioning is used (confirmed). Endpoints use the `/api` prefix (confirmed); Swagger UI stays at `/docs`, outside `/api`.
 - The MVP runs as a single instance. Temporary codes, idempotency keys and rate-limit counters are held in application memory and are lost on restart (accepted).
 - PostgreSQL 15+ is accessed with explicit SQL through `pg`. No ORM.
 
@@ -41,7 +41,9 @@ movari-api/
   src/
     app.ts
     server.ts
-    configs/env.ts
+    configs/
+      env.ts
+      cors-options.ts
     database/
       pool.ts
       transactions.ts
@@ -51,10 +53,12 @@ movari-api/
       error-handler.middleware.ts
       json-parser.middleware.ts
       not-found.middleware.ts
+      validate-body.middleware.ts
     types/
       AppEnvironment.ts
       Result.ts
       Transaction-callback.ts
+      User.ts
     utils/
       logger.ts
       string-utils.ts
@@ -64,6 +68,9 @@ movari-api/
         auth.controllers.ts
         auth.services.ts
         auth.repositories.ts
+        auth.schemas.ts
+        auth.validate.ts
+        auth.types.ts
       health/
         health.routes.ts
       products/
@@ -87,6 +94,10 @@ movari-api/
 **Resource loading and not found** (confirmed): a lookup returns the row or throws `NotFoundError`; helpers such as `getProductOrFail(id)` live in the service or repository, so controllers never repeat an existence check before fetching. Middleware does not run existence-only checks. A loader is used only when several handlers need the same row; it loads the row once and attaches it to the request. Company-scoped lookups verify membership as part of the same operation. State-changing operations (stock movements, reversals, product removal and restoration) load and lock the row inside the transaction instead of trusting a value attached earlier. Single-statement writes may use `RETURNING` or the affected row count instead of a prior lookup.
 
 **Validation** (confirmed): every module that accepts input has two files. `<feature>.schemas.ts` holds the Zod schemas for the module's operations. `<feature>.validate.ts` holds the middleware that applies them to body, params and query before the controller runs; a failed parse becomes `BadRequestError` carrying a single message, because the error body has only `code` and `message`. Parsed values are exposed through `res.locals` instead of being assigned back to `req`, because `req.query` is a getter without a setter in Express 5; controllers read the validated values from `res.locals`. Modules without input (such as `health`) have neither file.
+
+The body-validation logic is a shared factory, `validateBody(schema)`, in `src/middlewares/validate-body.middleware.ts`. A module's `<feature>.validate.ts` only instantiates the factory with its schemas and exports named middlewares (for example `validateRegister`), so routes stay free of inline validation and every module reuses the same parsing/error behaviour.
+
+**Types** (confirmed): shared public entity types live in `src/types/` (for example `User`, with the public account fields). Module-only types live in `<feature>.types.ts` (for example `UserRow`, which adds `passwordHash` and `passwordChangedAt`, and `TokenPayload`). The criterion is where the type is consumed, not which table it maps: types used across modules are shared, types that expose credentials or module internals stay in the module.
 
 **npm scripts** (confirmed; `package.json` holds the authoritative list and `package-lock.json` is committed):
 
@@ -209,22 +220,30 @@ Language of the runner (confirmed): TypeScript, executed with `tsx` through `npm
 
 ## 6. Configuration
 
-- Configuration comes from environment variables, validated with Zod: `PORT` at startup and `DATABASE_URL` when the pool is created; an invalid value stops the process through `EnvironmentVariableError`.
+- Configuration comes from environment variables, validated with Zod in `configs/env.ts`; a missing or invalid value stops the process through `EnvironmentVariableError`.
+- Implemented variables:
+  - `APP_ENV`: `production`, `development` or `test` (case-insensitive); defaults to `production`.
+  - `PORT`: integer from 1 to 65535; defaults to 3000.
+  - `DATABASE_URL`: `postgres://` or `postgresql://` URL; read when the pool is created.
+  - `JWT_SECRET`: required, minimum 64 characters.
+  - `CORS_ORIGIN`: required, one or more comma-separated URLs; split, trimmed, empty items discarded, each validated, normalized to `URL.origin` (removing trailing slash, path, query and hash) and deduplicated. An empty list is invalid.
+- Planned variables (confirmed names): `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `IDEMPOTENCY_TTL_MS`.
 - `.env` is local and ignored by version control. `.env.example` documents the variables in use and is committed, growing with each feature. `package-lock.json` is committed so installs are reproducible.
-- Environment loading uses `process.loadEnvFile()` on Node 24; `dotenv` is not used. Loading happens inside `configs/env.ts` before Zod parses the values, so module import order does not affect it.
-- Planned variables (confirmed names): `APP_ENV`, `PORT`, `DATABASE_URL`, `JWT_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `CORS_ORIGIN`, `IDEMPOTENCY_TTL_MS`. `APP_ENV` accepts `production`, `development` or `test` and defaults to `production`.
-- A single `DATABASE_URL` is used for now, pointing to the Neon test database; production will switch the same variable. While development and tests share that database, test cleanup is destructive. Before that matters, a second Neon branch (or a second variable) separates them.
+- Environment loading uses `process.loadEnvFile()` on Node 24; `dotenv` is not used. Loading happens inside `configs/env.ts` before Zod parses the values, so module import order does not affect it. Existing environment variables are not overwritten by `.env`.
+- A single `DATABASE_URL` is used for now; tests also read it from `.env`. Test cleanup is destructive; before development and test data need to coexist, a separate test variable or Neon branch is required.
 - Secrets are never logged or returned.
 
 ## 7. Authentication and security
 
 Confirmed:
 
+- The first auth slice covers register, login, logout and `me`. Email verification, password change/recovery and account deletion are deferred; temporary codes will live in memory with the durations and attempt limits in BR-USR-012 to BR-USR-015.
+- Registration (`POST /api/auth/register`) responds 201 with `{ user }` and sets the session cookie immediately (auto-login). Password recovery, when implemented, also establishes a new authenticated session. Logout only clears the cookie and does not require an authenticated session.
 - Passwords are hashed with Argon2id.
-- Authentication uses a signed JWT in an `HttpOnly` cookie, valid for seven days, renewed at most once per day on use.
-- Tokens carry the user identifier; the server checks that the account still exists, the authorization, and `users.password_changed_at` on each request.
-- Logout removes the cookie. Password change or recovery invalidates older tokens.
-- Temporary codes live in memory with the durations and attempt limits in BR-USR-012 to BR-USR-015.
+- Authentication uses a signed JWT in an `HttpOnly` cookie, valid for seven days, renewed at most once per day when `iat` is older than 24 hours.
+- The JWT payload is `{ sub, pwdAt }`: `sub` is the user id as a string; `pwdAt` is `users.password_changed_at` in epoch milliseconds. On each request the server checks that the account still exists, the authorization, and that `pwdAt` equals the current column value. Equality on the exact millisecond value avoids the one-second resolution window of comparing `iat`.
+- Logout removes the cookie. Password change or recovery sets `password_changed_at`, invalidating older tokens; the session that made the change receives a new token.
+- Cookie name and attributes are shared constants used by both `res.cookie` and `res.clearCookie`, so the clearing path always matches the setting path.
 
 Security specifics (confirmed):
 
@@ -234,13 +253,16 @@ Security specifics (confirmed):
 | Cookie attributes | `HttpOnly`, `SameSite=Lax`, `Secure`, `Path=/api`, max age of seven days (604800 seconds) |
 | Local HTTPS | `Secure` stays enabled in every environment; local development uses `localhost`, where modern browsers accept Secure cookies over http. A different local host requires real HTTPS (mkcert or a development proxy). |
 | CSRF | `SameSite=Lax` plus an explicit CORS allowlist; the residual risk (same-site subdomain or legacy browser) is documented and accepted |
-| CORS | Only the configured client origin, with credentials allowed; `Idempotency-Key` is an allowed request header |
-| Email normalization | Trim and lowercase before storing and looking up; Zod applies the same normalization to input (confirmed) |
+| CORS | Exact origins from `CORS_ORIGIN` (multiple allowed, no wildcard), `credentials: true`, methods `GET, POST, PATCH, DELETE`, allowed headers `Content-Type` and `Idempotency-Key` |
+| Email normalization | Trim and lowercase before storing and looking up; Zod applies the same normalization to input before validating the email format (confirmed) |
 | Password policy | Minimum 8 and maximum 72 characters, no composition rules |
-| Password hashing | Argon2id with 19 MiB of memory, 2 iterations and parallelism 1 as the initial parameters |
-| Rate limits | Codes: 3 attempts per minute. Login: 10 per minute per IP and email. Registration: 5 per hour per IP. Authenticated requests: 120 per minute per user |
+| Password hashing | Argon2id with 19 MiB of memory (19456 KiB), 2 iterations and parallelism 1 as the initial parameters |
+| Rate limits | Codes: 3 attempts per minute. Login: 10 per minute per IP and normalized email. Registration: 5 per hour per IP. Authenticated requests: 120 per minute per user |
+| Rate-limit placement | Limiters are attached per route, not globally; login keys the limit by IP plus normalized email, registration by IP. Exceeding a limit returns 429 in the `{ code, message }` shape |
 | Rate-limit implementation | `express-rate-limit` with its in-memory store; single instance |
-| Transport | HTTPS in production behind a reverse proxy; `trust proxy` enabled for the client IP |
+| Transport | HTTPS in production behind a reverse proxy; `app.set("trust proxy", 1)` when behind one proxy so the rate limit sees the client IP |
+
+Session risk acceptance (MVP): the seven-day token with daily renewal is a sliding inactivity timeout, not an absolute session limit. `pwdAt` only revokes tokens on password change; a stolen token in active use keeps renewing. Rate limits protect credential attacks, not stolen sessions, so the blast radius depends on per-route ownership and membership checks. The seven-day lifetime is accepted for this MVP (portfolio scope); an absolute session cap or server-side revocation is a later improvement if the product grows.
 
 ## 8. Idempotency
 
@@ -267,11 +289,11 @@ Confirmed: the repeated-request response uses status 409 with code `IDEMPOTENCY_
 - Jest and Supertest, against a real PostgreSQL test database (Neon only for tests, per the stack decision).
 - The tooling configuration exists: `jest.config.js` (ts-jest, diagnostics off, `customExportConditions` for the development import condition) and `eslint.config.js` (flat config with `typescript-eslint`). `tsconfig.test.json` overrides the parent `exclude` so `tests/` is type-checked.
 - Tests are written in TypeScript (confirmed). Type checking is a separate step using `tsc --noEmit` with `tsconfig.test.json`, so Jest can run without type diagnostics; the pre-push hook and CI run both.
-- The target is a dedicated test database, separate from development and production. For now the single Neon database is shared between development and tests, which is accepted while there is no data to preserve; the split becomes required before the suite and development data coexist.
+- Tests read the database configured in `.env`; cleanup is destructive. A separate test variable or Neon branch is required before development and test data need to coexist.
 - Migrations run before the suite; each test starts from a known state. Two cleanup strategies are allowed and chosen per test: truncating the tables between tests (the default) and wrapping a test in a transaction that is rolled back (only when it is safe and useful). Tests that need real concurrency use independent connections and are not wrapped in a single transaction (confirmed).
 - Unit tests cover isolated rules that do not need a database.
-- The current suite covers unit tests (error hierarchy and codes, environment parsing, string utilities) and HTTP behaviour without a database (health, unknown route, malformed JSON, error-handler contract). Database-backed tests start with the test database split.
-- Jest runs with `APP_ENV=test` through `tests/setup.ts`, registered in `setupFiles`, so the logger stays silent (`levels.test = "silent"`) and no transport worker is opened during the suite. `process.loadEnvFile()` does not overwrite variables already present in the environment, so the setup value wins over `.env`.
+- The current suite covers unit tests (error hierarchy and codes, environment parsing, string utilities, auth schemas, auth validation) and HTTP behaviour without a database (health at `/api/health`, unknown route, malformed JSON, error-handler contract). Database-backed tests are allowed against the configured test database.
+- Jest runs with `APP_ENV=test` forced by `tests/setup.ts`, registered in `setupFiles`. Jest's node sandbox does not see variables written by `process.loadEnvFile()`, so the setup reads `.env` with `fs` and `util.parseEnv`, fills only missing `process.env` entries, and then sets `APP_ENV=test` unconditionally. The logger stays silent (`levels.test = "silent"`) and configures no transport when the level is `silent`, so no thread-stream worker is left open during the suite.
 - CI runs on pushes and pull requests, executing type checking and the suite against a PostgreSQL service with the same migration runner. A local pre-push hook runs the same checks before the push (confirmed).
 
 ## 11. API documentation
@@ -294,6 +316,8 @@ Every dependency must have a concrete role. The importance column runs from 0 to
 | `cors` | runtime | Origin allowlist with credentials for the private client | 8 |
 | `express-rate-limit` | runtime | Login, code and general rate limits | 8 |
 | `pino` | runtime | Structured JSON logs | 8 |
+| `pino-roll` | runtime | Size/date based log rotation through a pino transport | 6 |
+| `pino-pretty` | runtime | Human-readable logs in development | 5 |
 | `nodemailer` | runtime | Sends the temporary codes by SMTP | 7 |
 | `cookie-parser` | runtime | Reads the `movari_token` cookie | 6 |
 | `swagger-ui-express` | runtime | Serves the specification at `/docs` | 6 |
@@ -306,7 +330,7 @@ Every dependency must have a concrete role. The importance column runs from 0 to
 | `tsx` | development | Runs TypeScript in development and for the migration runner | 8 |
 | `typescript-eslint` | development | TypeScript rules for ESLint | 7 |
 | `eslint` | development | Static analysis | 7 |
-| `@types/cookie-parser`, `@types/cors`, `@types/nodemailer`, `@types/supertest` | development | Types for the matching runtime packages | 6-7 |
+| `@types/cookie-parser`, `@types/cors`, `@types/jsonwebtoken`, `@types/nodemailer`, `@types/supertest` | development | Types for the matching runtime packages | 6-7 |
 | `@types/jest` | development | Jest globals in the test project | 6 |
 | `@types/swagger-ui-express` | development | Types for the Swagger UI integration | 5 |
 

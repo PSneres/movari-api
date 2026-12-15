@@ -2,7 +2,7 @@
 
 | Document | Details |
 | --- | --- |
-| Version | 0.16 |
+| Version | 0.17 |
 | Status | Seven-table model approved as the implementation baseline; not yet implemented |
 | Database | PostgreSQL 15 or later |
 | Related documents | [Requirements](requirements.md) · [Business Rules](business-rules.md) |
@@ -330,7 +330,7 @@ The application must authorize the company before running this query. Zero stock
 
 No `sessions` or `user_verification_codes` tables exist. Temporary codes are held in application memory (confirmed), are lost on restart and are not shared across instances, which is accepted for a single-instance MVP. Only the seven-day invitation is stored in the database, in `company_members`. Durations and attempt limits are defined in business rules BR-USR-012 to BR-USR-015.
 
-Tokens are stateless signed JWTs in an `HttpOnly` cookie, verified by the server on every request together with current user existence, permissions and `users.password_changed_at`. Logout removes the cookie (confirmed). A password change or recovery sets `password_changed_at`, invalidating older tokens, and the session that made the change receives a new token (confirmed). Tokens are valid for seven days and are renewed at most once per day while the user is active (confirmed): a request made with a token older than one day receives a new token with a fresh issue time. Rate limiting details remain for `architecture.md`.
+Tokens are stateless signed JWTs in an `HttpOnly` cookie, verified by the server on every request together with current user existence, permissions and `users.password_changed_at`. The payload carries `sub` (the user id as a string) and `pwdAt` (the epoch-millisecond value of `users.password_changed_at` at issuance); validation compares `pwdAt` with the current column value by equality, which avoids the one-second resolution window of comparing `iat`. Logout removes the cookie (confirmed). A password change or recovery sets `password_changed_at`, invalidating older tokens, and the session that made the change receives a new token (confirmed). Registration also sets the session cookie immediately (confirmed). Tokens are valid for seven days and are renewed at most once per day while the user is active (confirmed): a request made with a token older than one day receives a new token with a fresh issue time. Rate limiting details remain for `architecture.md`.
 
 ## 9. Indexing and migrations
 
