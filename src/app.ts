@@ -5,7 +5,10 @@ import notFound from "#middlewares/not-found.middleware";
 import jsonParser from "#middlewares/json-parser.middleware";
 import cookieParser from "cookie-parser";
 import cors from "cors";
-import corsOptions from "./configs/cors-options";
+import corsOptions from "./configs/cors-options.js";
+import authRouter from "#auth/routes";
+import docsRouter from "./configs/swagger.js"
+
 
 const app = express();
 
@@ -14,6 +17,8 @@ app.use(cors(corsOptions));
 app.use(cookieParser());
 app.use(jsonParser);
 app.use("/api/health", healthRouter);
+app.use("/api/auth", authRouter);
+app.use("/docs", docsRouter);
 app.use(notFound);
 app.use(errorHandler);
 

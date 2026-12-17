@@ -1,0 +1,373 @@
+openapi: 3.0.3
+info:
+  title: Movari API
+  version: 1.0.0
+  description: |
+    REST API for Movari, an inventory and stock management application for small businesses.
+
+    Authentication uses a signed JWT stored in the `HttpOnly` cookie `movari_token`.
+    Register and login set the cookie in the response; authenticated requests send it
+    automatically. The cookie is valid for seven days and is renewed when the token is
+    older than 24 hours.
+
+    Errors always use the envelope `{ "code": "...", "message": "..." }`.
+servers:
+  - url: http://localhost:3000
+    description: Local development
+tags:
+  - name: Health
+    description: Service availability
+  - name: Auth
+    description: Registration, authentication and current session
+paths:
+  /api/health:
+    get:
+      tags:
+        - Health
+      summary: Check whether the API is running
+      operationId: healthCheck
+      responses:
+        "200":
+          description: The API is running.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              example:
+                message: Api is running
+  /api/auth/register:
+    post:
+      tags:
+        - Auth
+      summary: Register a new user
+      description: |
+        Creates a user account and signs the user in immediately by setting the
+        `movari_token` session cookie. The token is only sent in the cookie, never
+        in the response body.
+
+        Limited to 5 requests per hour per IP address.
+      operationId: register
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+            example:
+              name: Ana Lima
+              email: ana@movari.test
+              password: correct-horse
+      responses:
+        "201":
+          description: User registered and authenticated; the session cookie is set.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/SessionCookie"
+            RateLimit:
+              $ref: "#/components/headers/RateLimit"
+            RateLimit-Policy:
+              $ref: "#/components/headers/RateLimitPolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+              example:
+                user:
+                  id: 1
+                  name: Ana Lima
+                  email: ana@movari.test
+                  maxCompanies: 3
+                  emailVerifiedAt: null
+                  createdAt: "2026-12-17T13:00:00.000Z"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          description: The email address is already registered.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: CONFLICT_ERROR
+                message: Email already in use
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/auth/login:
+    post:
+      tags:
+        - Auth
+      summary: Authenticate with email and password
+      description: |
+        Verifies the credentials and sets the `movari_token` session cookie. Invalid
+        email and wrong password return the same error, so the response does not
+        reveal whether an account exists.
+
+        Limited to 10 requests per minute per IP address and normalized email.
+      operationId: login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+            example:
+              email: ana@movari.test
+              password: correct-horse
+      responses:
+        "200":
+          description: Authenticated; the session cookie is set.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/SessionCookie"
+            RateLimit:
+              $ref: "#/components/headers/RateLimit"
+            RateLimit-Policy:
+              $ref: "#/components/headers/RateLimitPolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+              example:
+                user:
+                  id: 1
+                  name: Ana Lima
+                  email: ana@movari.test
+                  maxCompanies: 3
+                  emailVerifiedAt: null
+                  createdAt: "2026-12-17T13:00:00.000Z"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: Invalid email or password.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: UNAUTHORIZED_ERROR
+                message: Invalid email or password
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/auth/logout:
+    post:
+      tags:
+        - Auth
+      summary: End the current session
+      description: |
+        Clears the `movari_token` cookie using the same attributes used to set it.
+        It does not require an authenticated session, validates no body and is
+        idempotent: calling it without a cookie still returns 204.
+      operationId: logout
+      security: []
+      responses:
+        "204":
+          description: Session cookie cleared. The response has no body.
+          headers:
+            Set-Cookie:
+              description: Expires `movari_token` immediately.
+              schema:
+                type: string
+                example: movari_token=; Path=/api; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Secure; SameSite=Lax
+  /api/auth/me:
+    get:
+      tags:
+        - Auth
+      summary: Return the authenticated user
+      description: |
+        Returns the user stored in the session by `requireAuth`. The cookie is renewed
+        in the response when the current token is at least 24 hours old.
+      operationId: getCurrentUser
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Authenticated user.
+          headers:
+            Set-Cookie:
+              description: Present only when the session token was renewed (older than 24 hours).
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+              example:
+                user:
+                  id: 1
+                  name: Ana Lima
+                  email: ana@movari.test
+                  maxCompanies: 3
+                  emailVerifiedAt: null
+                  createdAt: "2026-12-17T13:00:00.000Z"
+        "401":
+          description: Missing, invalid, expired or revoked session cookie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: UNAUTHORIZED_ERROR
+                message: Invalid or expired session
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: movari_token
+      description: Signed JWT session cookie set by register and login.
+  headers:
+    SessionCookie:
+      description: |
+        Session cookie `movari_token` with `HttpOnly`, `Secure`, `SameSite=Lax`,
+        `Path=/api` and a max age of seven days (604800 seconds).
+      schema:
+        type: string
+        example: movari_token=<jwt>; Max-Age=604800; Path=/api; Expires=Thu, 24 Dec 2026 13:00:00 GMT; HttpOnly; Secure; SameSite=Lax
+    RateLimit:
+      description: Rate-limit state in IETF draft-8 format, sent by `express-rate-limit`.
+      schema:
+        type: string
+        example: "limit=5, remaining=4, reset=3600"
+    RateLimitPolicy:
+      description: Rate-limit policy in IETF draft-8 format, sent by `express-rate-limit`.
+      schema:
+        type: string
+        example: "5;w=3600"
+  responses:
+    BadRequest:
+      description: Invalid request body.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: BAD_REQUEST_ERROR
+            message: "Invalid input: expected string, received undefined"
+    TooManyRequests:
+      description: Rate limit exceeded. Retry after the window resets.
+      headers:
+        RateLimit:
+          $ref: "#/components/headers/RateLimit"
+        RateLimit-Policy:
+          $ref: "#/components/headers/RateLimitPolicy"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: TOO_MANY_REQUESTS_ERROR
+            message: Too many requests.
+  schemas:
+    HealthResponse:
+      type: object
+      required:
+        - message
+      properties:
+        message:
+          type: string
+          example: Api is running
+    User:
+      type: object
+      description: Public account fields. Credential fields are never included.
+      required:
+        - id
+        - name
+        - email
+        - maxCompanies
+        - emailVerifiedAt
+        - createdAt
+      properties:
+        id:
+          type: integer
+          format: int32
+          minimum: 1
+          example: 1
+        name:
+          type: string
+          maxLength: 255
+          example: Ana Lima
+        email:
+          type: string
+          format: email
+          maxLength: 255
+          example: ana@movari.test
+        maxCompanies:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Maximum number of companies the user may own.
+          example: 3
+        emailVerifiedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the email was verified; null while unverified.
+          example: null
+        createdAt:
+          type: string
+          format: date-time
+          example: "2026-12-17T13:00:00.000Z"
+    RegisterRequest:
+      type: object
+      required:
+        - name
+        - email
+        - password
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Trimmed before saving.
+          example: Ana Lima
+        email:
+          type: string
+          format: email
+          maxLength: 255
+          description: Trimmed and lowercased before validation and storage.
+          example: ana@movari.test
+        password:
+          type: string
+          minLength: 8
+          maxLength: 72
+          format: password
+          example: correct-horse
+    LoginRequest:
+      type: object
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 255
+          description: Trimmed and lowercased before lookup.
+          example: ana@movari.test
+        password:
+          type: string
+          minLength: 1
+          maxLength: 72
+          format: password
+          example: correct-horse
+    AuthResponse:
+      type: object
+      required:
+        - user
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+    ErrorResponse:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          description: Stable machine-readable error code.
+          example: UNAUTHORIZED_ERROR
+        message:
+          type: string
+          description: Human-readable error message.
+          example: Invalid or expired session
