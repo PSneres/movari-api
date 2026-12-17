@@ -2,7 +2,7 @@
 
 | Document | Details |
 | --- | --- |
-| Version | 0.28 |
+| Version | 0.30 |
 | Status | Initial architecture draft; items marked **Proposed** are not final |
 | Scope | Movari API (private demonstration backend) |
 | Database | PostgreSQL 15 or later |
@@ -68,8 +68,10 @@ movari-api/
         auth.controllers.ts
         auth.services.ts
         auth.repositories.ts
+        auth.middleware.ts
         auth.schemas.ts
         auth.validate.ts
+        auth.constants.ts
         auth.types.ts
       health/
         health.routes.ts
@@ -91,13 +93,15 @@ movari-api/
 
 `src/` is the compiled source root (`rootDir`); `dist/` is generated. `migrations/` holds the numbered SQL files, `tests/` holds the Jest suite and `scripts/` holds tooling that runs outside the application; none of them is compiled into the build. Each feature lives in its own folder under `src/modules/`, and every file is prefixed with the feature name. This avoids generic names such as `service.ts` and makes imports explicit. The feature folders cover auth, users, companies, members, categories, products and movements, plus a health route. A service file is created only when justified; it is not mandatory per feature.
 
+**Imports** (confirmed): imports across modules or layers use the `#...` aliases declared in `package.json` `imports`; relative imports inside `src/` include the `.js` extension (NodeNext). Jest's `moduleNameMapper` maps the aliases and the relative `.js` paths to their TypeScript sources. Named exports are used in module files that can hold more than one item (for example `auth.middleware.ts` exports `requireAuth` by name); a default export is reserved for a file with a single concrete export.
+
 **Resource loading and not found** (confirmed): a lookup returns the row or throws `NotFoundError`; helpers such as `getProductOrFail(id)` live in the service or repository, so controllers never repeat an existence check before fetching. Middleware does not run existence-only checks. A loader is used only when several handlers need the same row; it loads the row once and attaches it to the request. Company-scoped lookups verify membership as part of the same operation. State-changing operations (stock movements, reversals, product removal and restoration) load and lock the row inside the transaction instead of trusting a value attached earlier. Single-statement writes may use `RETURNING` or the affected row count instead of a prior lookup.
 
 **Validation** (confirmed): every module that accepts input has two files. `<feature>.schemas.ts` holds the Zod schemas for the module's operations. `<feature>.validate.ts` holds the middleware that applies them to body, params and query before the controller runs; a failed parse becomes `BadRequestError` carrying a single message, because the error body has only `code` and `message`. Parsed values are exposed through `res.locals` instead of being assigned back to `req`, because `req.query` is a getter without a setter in Express 5; controllers read the validated values from `res.locals`. Modules without input (such as `health`) have neither file.
 
 The body-validation logic is a shared factory, `validateBody(schema)`, in `src/middlewares/validate-body.middleware.ts`. A module's `<feature>.validate.ts` only instantiates the factory with its schemas and exports named middlewares (for example `validateRegister`), so routes stay free of inline validation and every module reuses the same parsing/error behaviour.
 
-**Types** (confirmed): shared public entity types live in `src/types/` (for example `User`, with the public account fields). Module-only types live in `<feature>.types.ts` (for example `UserRow`, which adds `passwordHash` and `passwordChangedAt`, and `TokenPayload`). The criterion is where the type is consumed, not which table it maps: types used across modules are shared, types that expose credentials or module internals stay in the module.
+**Types** (confirmed): shared public entity types live in `src/types/` (for example `User`, with the public account fields). Module-only types live in `<feature>.types.ts` (for example `UserRow`, which adds `passwordHash` and `passwordChangedAt`). Types inferred from Zod schemas (for example `RegisterInput`, `LoginInput` and `TokenPayload`) are exported by `<feature>.schemas.ts`. The criterion is where the type is consumed, not which table it maps: types used across modules are shared, types that expose credentials or module internals stay in the module.
 
 **npm scripts** (confirmed; `package.json` holds the authoritative list and `package-lock.json` is committed):
 
@@ -262,6 +266,10 @@ Security specifics (confirmed):
 | Rate-limit implementation | `express-rate-limit` with its in-memory store; single instance |
 | Transport | HTTPS in production behind a reverse proxy; `app.set("trust proxy", 1)` when behind one proxy so the rate limit sees the client IP |
 
+Registered HTTP slice (implemented): the auth router is mounted at `/api/auth`. `POST /register` returns 201 `{ user }` and sets the cookie. `POST /login` returns 200 `{ user }` and sets the cookie; an unknown email and a wrong password both return 401 `Invalid email or password`, and unknown emails still run a dummy Argon2id verification so response time does not reveal account existence. `POST /logout` returns 204 and clears the cookie with the shared options; it needs no authentication and no body. `GET /me` is protected by `requireAuth` and returns 200 `{ user }`. Invalid bodies return 400, duplicate emails return 409 `Email already in use`, and an invalid, expired or revoked session returns 401 `Invalid or expired session`. Controllers only translate HTTP input/output and do not catch errors: Express 5 forwards async rejections to the central error handler.
+
+Rate-limit implementation (implemented in `auth.rate-limiters.ts`, attached per route): `registerLimiter` allows 5 registrations per hour per IP and runs before body validation, so every attempt counts toward the limit. `loginLimiter` allows 10 attempts per minute per IP plus normalized email and runs after `validateLogin`, reading the normalized email from `res.locals.body`; keys combine `ipKeyGenerator(req.ip)` (IPv6 clients grouped by `/56`) with the email. Exceeding a limit passes a `TooManyRequestsError` to the central error handler, producing 429 `{ code, message }`; draft-8 `RateLimit` and `RateLimit-Policy` headers are sent. The 120-per-minute per-user limit is not attached yet: only `/me` is authenticated today, and it will be added with the first authenticated business routes.
+
 Session risk acceptance (MVP): the seven-day token with daily renewal is a sliding inactivity timeout, not an absolute session limit. `pwdAt` only revokes tokens on password change; a stolen token in active use keeps renewing. Rate limits protect credential attacks, not stolen sessions, so the blast radius depends on per-route ownership and membership checks. The seven-day lifetime is accepted for this MVP (portfolio scope); an absolute session cap or server-side revocation is a later improvement if the product grows.
 
 ## 8. Idempotency
@@ -292,14 +300,14 @@ Confirmed: the repeated-request response uses status 409 with code `IDEMPOTENCY_
 - Tests read the database configured in `.env`; cleanup is destructive. A separate test variable or Neon branch is required before development and test data need to coexist.
 - Migrations run before the suite; each test starts from a known state. Two cleanup strategies are allowed and chosen per test: truncating the tables between tests (the default) and wrapping a test in a transaction that is rolled back (only when it is safe and useful). Tests that need real concurrency use independent connections and are not wrapped in a single transaction (confirmed).
 - Unit tests cover isolated rules that do not need a database.
-- The current suite covers unit tests (error hierarchy and codes, environment parsing, string utilities, auth schemas, auth validation) and HTTP behaviour without a database (health at `/api/health`, unknown route, malformed JSON, error-handler contract). Database-backed tests are allowed against the configured test database.
+- The current suite covers unit tests (error hierarchy and codes, environment parsing, string utilities, auth schemas, auth validation) and HTTP behaviour without a database (health at `/api/health`, unknown route, malformed JSON, error-handler contract). Against the configured test database it covers auth repositories, auth services (registration, login, session validation and renewal, password-change invalidation), the `requireAuth` middleware with Supertest (missing/invalid cookie, `res.locals.user`, renewal cookie), the auth controllers and the mounted `/api/auth` routes end to end (register, login, logout, me, `{ user }` envelope, cookie attributes, 400/401/409 and register/login 429 rate limits).
 - Jest runs with `APP_ENV=test` forced by `tests/setup.ts`, registered in `setupFiles`. Jest's node sandbox does not see variables written by `process.loadEnvFile()`, so the setup reads `.env` with `fs` and `util.parseEnv`, fills only missing `process.env` entries, and then sets `APP_ENV=test` unconditionally. The logger stays silent (`levels.test = "silent"`) and configures no transport when the level is `silent`, so no thread-stream worker is left open during the suite.
 - CI runs on pushes and pull requests, executing type checking and the suite against a PostgreSQL service with the same migration runner. A local pre-push hook runs the same checks before the push (confirmed).
 
 ## 11. API documentation
 
-- The specification is a manually written `docs/openapi.yaml`, updated whenever endpoints, parameters, schemas, status codes or authentication change. It is written incrementally as endpoints are implemented and each change is reported.
-- Swagger UI is served with `swagger-ui-express` at `/docs` (confirmed), allowing requests to be executed in the browser.
+- The specification is a manually written `docs/openapi.yaml`, updated whenever endpoints, parameters, schemas, status codes or authentication change. It is written incrementally as endpoints are implemented and each change is reported. It currently documents `/api/health` and the auth slice (`/api/auth/register`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`), the error envelope, the public `User` schema, request/response schemas, status codes and the `movari_token` cookie security scheme.
+- Swagger UI is served with `swagger-ui-express` at `/docs` (confirmed), allowing requests to be executed in the browser. The YAML file is also served at `/docs/openapi.yaml` for Swagger UI to load; mounting both routes in `app.ts` is pending.
 - There is no version segment in the paths.
 
 ## 12. Dependencies
