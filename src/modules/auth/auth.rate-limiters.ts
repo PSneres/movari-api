@@ -1,8 +1,16 @@
 import { TooManyRequestsError } from "#errors/http-errors";
+import { logger } from "#utils/logger";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import type { Response, Request, NextFunction } from "express";
 
-const rateLimitHandler = (_req: Request, _res: Response, next: NextFunction) => { next(new TooManyRequestsError("Too many requests.")) };
+const rateLimitHandler = (req: Request, _res: Response, next: NextFunction) => {
+    logger.warn(
+        { ip: req.ip, method: req.method, path: req.originalUrl },
+        "Rate limit exceeded"
+    );
+
+    next(new TooManyRequestsError("Too many requests."));
+};
 
 export const registerLimiter = rateLimit({
     windowMs: 60 * 60 * 1000,

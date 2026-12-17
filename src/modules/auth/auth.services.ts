@@ -4,6 +4,7 @@ import jwt from "jsonwebtoken";
 import { getJWTSecret } from "#env";
 import { ConflictError, UnauthorizedError } from "#errors/http-errors";
 import type { User } from "#types/User";
+import { logger } from "#utils/logger";
 
 import { RENEW_AFTER_SECONDS, TOKEN_TTL_SECONDS, SESSION_ERROR_MESSAGE } from "./auth.constants.js";
 import { findUserByEmail, findUserById, insertUser } from "./auth.repositories.js";
@@ -87,6 +88,8 @@ export async function registerUser({ name, email, password }: RegisterInput): Pr
 
     const userRow = await createUserRow({ name, email, passwordHash });
 
+    logger.info({ userId: userRow.id }, "User registered");
+
     return { 
         user: toPublicUser(userRow), 
         token: issueToken(userRow)
@@ -104,6 +107,8 @@ export async function loginUser({ email, password }: LoginInput): Promise<AuthRe
     if (!user || !passwordMatches) {
         throw new UnauthorizedError("Invalid email or password");
     }
+
+    logger.info({ userId: user.id }, "User logged in");
 
     return {
         user: toPublicUser(user),
@@ -127,6 +132,10 @@ export async function authenticateSession(token: string): Promise<AuthenticateSe
     }
 
     const refreshedToken = shouldRenewToken(payload.iat) ? issueToken(userRow) : null;
+
+    if (refreshedToken) {
+        logger.debug({ userId: userRow.id }, "Session token renewed");
+    }
 
     return {
         user: toPublicUser(userRow),
