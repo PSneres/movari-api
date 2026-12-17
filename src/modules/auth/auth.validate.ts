@@ -1,4 +1,4 @@
-import { loginSchema, registerSchema } from "./auth.schemas";
+import { loginSchema, registerSchema } from "./auth.schemas.js";
 import { validateBody } from "#middlewares/validate-body.middleware";
 
 export const validateLogin = validateBody(loginSchema);

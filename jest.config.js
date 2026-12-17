@@ -11,8 +11,10 @@ module.exports = {
     '^#errors/(.*)$': '<rootDir>/src/errors/$1',
     '^#middlewares/(.*)$': '<rootDir>/src/middlewares/$1',
     '^#health/(.*)$': '<rootDir>/src/modules/health/health.$1',
+    '^#auth/(.*)$': '<rootDir>/src/modules/auth/auth.$1',
     '^#utils/(.*)$': '<rootDir>/src/utils/$1',
     '^#types/(.*)$': '<rootDir>/src/types/$1',
+    '^(\\.{1,2}/.*)\\.js$': '$1',
   },
   transform: {
     '^.+\\.ts$': [

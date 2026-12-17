@@ -1,6 +1,6 @@
 import { Pool } from "pg";
 import { getDatabaseUrl } from "#env";
-import { registerPoolEvents } from "./events";
+import { registerPoolEvents } from "./events.js";
 import { logger } from "#utils/logger";
 
 let pool: Pool;
