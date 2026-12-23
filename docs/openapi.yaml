@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Movari API
-  version: 1.0.0
+  version: 1.10.0
   description: |
     REST API for Movari, an inventory and stock management application for small businesses.
 
@@ -19,6 +19,8 @@ tags:
     description: Service availability
   - name: Auth
     description: Registration, authentication and current session
+  - name: Companies
+    description: Company ownership, creation, update and deletion
 paths:
   /api/health:
     get:
@@ -208,6 +210,1282 @@ paths:
               example:
                 code: UNAUTHORIZED_ERROR
                 message: Invalid or expired session
+  /api/companies:
+    get:
+      tags:
+        - Companies
+      summary: List companies accessible to the authenticated user
+      description: |
+        Returns every company the authenticated user can access: companies they
+        own (`role: OWNER`) and companies where they hold an `ACCEPTED`
+        membership (`role: MEMBER`). Pending invitations, including expired ones,
+        do not grant access and are not listed (FR-CMP-002, BR-CMP-005). Results
+        are ordered deterministically by `createdAt` ascending, then `id`
+        ascending.
+
+        Read-only route: only the 120 requests per minute per authenticated user
+        limit applies. No `Idempotency-Key` header is required or validated.
+      operationId: listCompanies
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Companies accessible to the authenticated user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompanyListResponse"
+              example:
+                companies:
+                  - id: 1
+                    ownerId: 1
+                    name: Padaria Central
+                    maxMembers: 10
+                    createdAt: "2026-12-17T13:00:00.000Z"
+                    role: OWNER
+                  - id: 2
+                    ownerId: 2
+                    name: Loja da Esquina
+                    maxMembers: 10
+                    createdAt: "2026-12-18T09:30:00.000Z"
+                    role: MEMBER
+        "401":
+          description: Missing, invalid, expired or revoked session cookie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: UNAUTHORIZED_ERROR
+                message: Invalid or expired session
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    post:
+      tags:
+        - Companies
+      summary: Create a company owned by the authenticated user
+      description: |
+        Creates a company for the user in the session. The body carries only the
+        company name; the owner always comes from the session, and unknown fields
+        such as `ownerId` are ignored.
+
+        The owner's `maxCompanies` limit is checked inside a transaction that locks
+        the owner's user row, so concurrent requests for the same owner cannot
+        exceed the limit. Reaching the limit returns 409 and does not create a
+        company; that failure releases the `Idempotency-Key` so the same key can
+        be retried.
+
+        Limited to 120 requests per minute per authenticated user. Every request
+        must carry an `Idempotency-Key` UUID: a repeat of a key still being
+        processed or used successfully within the last minute returns 409
+        `IDEMPOTENCY_KEY_REUSED` without creating another company. A failed
+        creation releases the key, so the same key can be retried. Keys are held
+        in memory only and are lost on restart.
+      operationId: createCompany
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: >-
+            Client-generated UUID identifying this create operation. Reused until
+            the operation succeeds; keys are scoped per authenticated user and
+            kept for one minute after success.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCompanyRequest"
+            example:
+              name: Padaria Central
+      responses:
+        "201":
+          description: Company created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompanyResponse"
+              example:
+                company:
+                  id: 1
+                  ownerId: 1
+                  name: Padaria Central
+                  maxMembers: 10
+                  createdAt: "2026-12-17T13:00:00.000Z"
+        "400":
+          description: Invalid request body, or missing/invalid Idempotency-Key header.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                invalidBody:
+                  summary: Invalid company name
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: "Invalid input: expected string, received undefined"
+                invalidIdempotencyKey:
+                  summary: Missing or malformed Idempotency-Key
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: Idempotency-Key header is required and must be a valid UUID.
+        "401":
+          description: Missing, invalid, expired or revoked session cookie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: UNAUTHORIZED_ERROR
+                message: Invalid or expired session
+        "409":
+          description: >-
+            The authenticated user already owns maxCompanies companies, or the
+            Idempotency-Key is still being processed or was used successfully
+            within the last minute.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                companyLimit:
+                  summary: Company limit reached
+                  value:
+                    code: CONFLICT_ERROR
+                    message: Company limit reached.
+                idempotencyKeyReused:
+                  summary: Repeated Idempotency-Key
+                  value:
+                    code: IDEMPOTENCY_KEY_REUSED
+                    message: A request with this Idempotency-Key was already used.
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/companies/{id}:
+    get:
+      tags:
+        - Companies
+      summary: Get a company accessible to the authenticated user
+      description: |
+        Returns a single company the authenticated user can access, with the
+        user's `role` in it: the owner receives `OWNER`, and a user with an
+        `ACCEPTED` membership receives `MEMBER`. A company that does not exist,
+        belongs to another user, or is only linked to the user through a pending
+        (unexpired or expired) invitation returns 404 without revealing whether
+        the company exists (BR-CMP-005).
+
+        Read-only route: only the 120 requests per minute per authenticated user
+        limit applies. No `Idempotency-Key` header is required or validated.
+      operationId: getCompany
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Company identifier.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 2147483647
+          example: 1
+      responses:
+        "200":
+          description: Company accessible to the authenticated user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompanyWithRoleResponse"
+              example:
+                company:
+                  id: 1
+                  ownerId: 1
+                  name: Padaria Central
+                  maxMembers: 10
+                  createdAt: "2026-12-17T13:00:00.000Z"
+                  role: OWNER
+        "400":
+          description: Invalid company id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: BAD_REQUEST_ERROR
+                message: "Invalid input: expected number, received NaN"
+        "401":
+          description: Missing, invalid, expired or revoked session cookie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: UNAUTHORIZED_ERROR
+                message: Invalid or expired session
+        "404":
+          description: >-
+            Company does not exist, is not owned by the authenticated user, or
+            the user has no accepted membership in it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: NOT_FOUND_ERROR
+                message: Company not found.
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    patch:
+      tags:
+        - Companies
+      summary: Update the name of a company owned by the authenticated user
+      description: |
+        Updates the company name. The body carries only `{ name }`; the name is
+        trimmed before validation and unknown fields such as `ownerId` are
+        ignored. Only the owner may rename the company: members cannot change
+        company settings (FR-CMP-003, BR-MEM-011). A company that does not exist,
+        belongs to another user, or is accessed by a member returns 404 without
+        revealing whether it exists.
+
+        Limited to 120 requests per minute per authenticated user. Every request
+        must carry an `Idempotency-Key` UUID: a repeat of a key still being
+        processed or used successfully within the last minute returns 409
+        `IDEMPOTENCY_KEY_REUSED` without applying the update again. A failed
+        update releases the key, so the same key can be retried. Keys are held in
+        memory only and are lost on restart.
+      operationId: updateCompany
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Company identifier.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+          example: 1
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: >-
+            Client-generated UUID identifying this update operation. Reused until
+            the operation succeeds; keys are scoped per authenticated user and
+            kept for one minute after success.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCompanyRequest"
+            example:
+              name: Padaria Nova
+      responses:
+        "200":
+          description: Company updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompanyResponse"
+              example:
+                company:
+                  id: 1
+                  ownerId: 1
+                  name: Padaria Nova
+                  maxMembers: 10
+                  createdAt: "2026-12-17T13:00:00.000Z"
+        "400":
+          description: >-
+            Invalid company id or request body, or missing/invalid Idempotency-Key
+            header.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                invalidId:
+                  summary: Invalid company id
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: "Invalid input: expected number, received NaN"
+                invalidBody:
+                  summary: Missing or invalid company name
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: "Invalid input: expected string, received undefined"
+                invalidIdempotencyKey:
+                  summary: Missing or malformed Idempotency-Key
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: Idempotency-Key header is required and must be a valid UUID.
+        "401":
+          description: Missing, invalid, expired or revoked session cookie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: UNAUTHORIZED_ERROR
+                message: Invalid or expired session
+        "404":
+          description: >-
+            Company does not exist, is not owned by the authenticated user, or the
+            authenticated user is only a member.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: NOT_FOUND_ERROR
+                message: Company not found.
+        "409":
+          description: >-
+            The Idempotency-Key is still being processed or was used successfully
+            within the last minute.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                idempotencyKeyReused:
+                  summary: Repeated Idempotency-Key
+                  value:
+                    code: IDEMPOTENCY_KEY_REUSED
+                    message: A request with this Idempotency-Key was already used.
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    delete:
+      tags:
+        - Companies
+      summary: Permanently delete a company owned by the authenticated user
+      description: |
+        Permanently deletes the company and all of its associated records
+        (memberships, invitations, categories, products, stock movements and
+        movement items), including stock history. The company cannot be restored.
+
+        Only the owner may delete the company, and the request body must repeat the
+        stored company name as confirmation. The name is trimmed and compared
+        exactly with the stored name. A company that does not exist or belongs to
+        another user returns 404 without revealing whether it exists; a mismatched
+        confirmation name returns 409 and keeps the company.
+
+        Limited to 120 requests per minute per authenticated user. Every request
+        must carry an `Idempotency-Key` UUID: a repeat of a key still being
+        processed or used successfully within the last minute returns 409
+        `IDEMPOTENCY_KEY_REUSED`. A failed deletion releases the key, so the same
+        key can be retried. Keys are held in memory only and are lost on restart.
+      operationId: deleteCompany
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Company identifier.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+          example: 1
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: >-
+            Client-generated UUID identifying this delete operation. Reused until
+            the operation succeeds; keys are scoped per authenticated user and
+            kept for one minute after success.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeleteCompanyRequest"
+            example:
+              name: Padaria Central
+      responses:
+        "204":
+          description: Company permanently deleted. The response has no body.
+        "400":
+          description: >-
+            Invalid company id or request body, or missing/invalid Idempotency-Key
+            header.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                invalidId:
+                  summary: Invalid company id
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: "Invalid input: expected number, received NaN"
+                invalidBody:
+                  summary: Missing confirmation name
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: "Invalid input: expected string, received undefined"
+                invalidIdempotencyKey:
+                  summary: Missing or malformed Idempotency-Key
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: Idempotency-Key header is required and must be a valid UUID.
+        "401":
+          description: Missing, invalid, expired or revoked session cookie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: UNAUTHORIZED_ERROR
+                message: Invalid or expired session
+        "404":
+          description: >-
+            Company does not exist or is not owned by the authenticated user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: NOT_FOUND_ERROR
+                message: Company not found.
+        "409":
+          description: >-
+            The confirmation name does not match the stored company name, or the
+            Idempotency-Key is still being processed or was used successfully
+            within the last minute.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                nameMismatch:
+                  summary: Confirmation name does not match
+                  value:
+                    code: CONFLICT_ERROR
+                    message: Company name does not match.
+                idempotencyKeyReused:
+                  summary: Repeated Idempotency-Key
+                  value:
+                    code: IDEMPOTENCY_KEY_REUSED
+                    message: A request with this Idempotency-Key was already used.
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/companies/{id}/members:
+    get:
+      tags:
+        - Companies
+      summary: List members and invitations of a company accessible to the authenticated user
+      description: |
+        Returns the stored membership rows of a company the authenticated user can
+        access. The company owner receives every row (`ACCEPTED` members and
+        `PENDING` invitations, including expired ones); an accepted member
+        receives only the `ACCEPTED` members of the company. The owner is not
+        stored as a membership row and is not included in the list. Pending
+        invitees, outsiders and members of other companies receive 404 without
+        revealing whether the company exists (BR-CMP-005, FR-CMP-002). Results
+        are ordered deterministically by `invitedAt` ascending, then `id`
+        ascending.
+
+        Read-only route: only the 120 requests per minute per authenticated user
+        limit applies. No `Idempotency-Key` header is required or validated.
+      operationId: listCompanyMembers
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Company identifier.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 2147483647
+          example: 1
+      responses:
+        "200":
+          description: Membership rows of the company visible to the authenticated user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemberListResponse"
+              example:
+                members:
+                  - id: 3
+                    companyId: 1
+                    userId: 2
+                    status: ACCEPTED
+                    invitedAt: "2026-12-10T13:00:00.000Z"
+                    expiresAt: null
+                    joinedAt: "2026-12-11T09:00:00.000Z"
+                  - id: 4
+                    companyId: 1
+                    userId: 5
+                    status: PENDING
+                    invitedAt: "2026-12-17T13:00:00.000Z"
+                    expiresAt: "2026-12-24T13:00:00.000Z"
+                    joinedAt: null
+        "400":
+          description: Invalid company id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: BAD_REQUEST_ERROR
+                message: "Invalid input: expected number, received NaN"
+        "401":
+          description: Missing, invalid, expired or revoked session cookie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: UNAUTHORIZED_ERROR
+                message: Invalid or expired session
+        "404":
+          description: >-
+            Company does not exist, or the authenticated user is neither its
+            owner nor an ACCEPTED member (pending invitees, outsiders and members
+            of other companies included).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: NOT_FOUND_ERROR
+                message: Company not found.
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    post:
+      tags:
+        - Companies
+      summary: Invite an existing user to a company owned by the authenticated user
+      description: |
+        Creates a pending invitation valid for seven days. Only the company owner
+        may invite; the owner cannot invite themselves and at most one pending,
+        unexpired invitation may exist for the same company and user (BR-INV-004,
+        BR-INV-005). Inviting a user whose pending invitation has expired deletes
+        the expired row and creates a new invitation (BR-INV-012). Accepted
+        members and unexpired pending invitations count toward the company's
+        `maxMembers` limit; expired pending invitations do not (BR-MEM-009,
+        BR-MEM-010). The body carries only `userId`; unknown fields such as
+        `companyId` or `ownerId` are stripped and values are not coerced. A
+        company that does not exist, belongs to another user, or is accessed by a
+        member returns 404 without revealing whether it exists.
+
+        Limited to 120 requests per minute per authenticated user. Every request
+        must carry an `Idempotency-Key` UUID: a repeat of a key still being
+        processed or used successfully within the last minute returns 409
+        `IDEMPOTENCY_KEY_REUSED` without creating another invitation. A failed
+        invitation releases the key, so the same key can be retried. Keys are
+        held in memory only and are lost on restart.
+      operationId: inviteCompanyMember
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Company identifier.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+          example: 1
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: >-
+            Client-generated UUID identifying this invitation operation. Reused
+            until the operation succeeds; keys are scoped per authenticated user
+            and kept for one minute after success.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteMemberRequest"
+            example:
+              userId: 2
+      responses:
+        "201":
+          description: Pending invitation created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemberResponse"
+              example:
+                member:
+                  id: 4
+                  companyId: 1
+                  userId: 2
+                  status: PENDING
+                  invitedAt: "2026-12-17T13:00:00.000Z"
+                  expiresAt: "2026-12-24T13:00:00.000Z"
+                  joinedAt: null
+        "400":
+          description: >-
+            Invalid company id or request body, or missing/invalid Idempotency-Key
+            header.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                invalidId:
+                  summary: Invalid company id
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: "Invalid input: expected number, received NaN"
+                invalidBody:
+                  summary: Missing or invalid userId
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: "Invalid input: expected number, received undefined"
+                invalidIdempotencyKey:
+                  summary: Missing or malformed Idempotency-Key
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: Idempotency-Key header is required and must be a valid UUID.
+        "401":
+          description: Missing, invalid, expired or revoked session cookie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: UNAUTHORIZED_ERROR
+                message: Invalid or expired session
+        "404":
+          description: >-
+            The company does not exist or is not owned by the authenticated user,
+            or the invited user does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                companyNotFound:
+                  summary: Company missing or requester is not the owner
+                  value:
+                    code: NOT_FOUND_ERROR
+                    message: Company not found.
+                userNotFound:
+                  summary: Invited user does not exist
+                  value:
+                    code: NOT_FOUND_ERROR
+                    message: User not found.
+        "409":
+          description: >-
+            The owner cannot be invited, the user is already a member or has an
+            unexpired pending invitation, the company reached maxMembers, or the
+            Idempotency-Key is still being processed or was used successfully
+            within the last minute.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                ownerCannotBeInvited:
+                  summary: Owner invited themselves
+                  value:
+                    code: CONFLICT_ERROR
+                    message: The company owner cannot be added as a member.
+                alreadyMember:
+                  summary: User is already an accepted member
+                  value:
+                    code: CONFLICT_ERROR
+                    message: User is already a member of this company.
+                pendingInvitationExists:
+                  summary: Unexpired pending invitation already exists
+                  value:
+                    code: CONFLICT_ERROR
+                    message: An invitation is already pending for this user.
+                memberLimit:
+                  summary: Member limit reached
+                  value:
+                    code: CONFLICT_ERROR
+                    message: Members limit reached.
+                idempotencyKeyReused:
+                  summary: Repeated Idempotency-Key
+                  value:
+                    code: IDEMPOTENCY_KEY_REUSED
+                    message: A request with this Idempotency-Key was already used.
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/companies/{id}/members/me:
+    delete:
+      tags:
+        - Companies
+      summary: Leave a company as an accepted member
+      description: |
+        Removes the authenticated user's `ACCEPTED` membership from the company
+        and revokes access to subsequent protected operations (BR-MEM-006,
+        BR-MEM-007). The removed row releases a member slot (BR-MEM-010). The
+        company owner cannot leave their own company (BR-MEM-005) and receives
+        409. A missing company, an outsider, a pending or expired invitee and a
+        member of another company receive 404 `Company not found.` without
+        revealing whether the company exists.
+
+        Limited to 120 requests per minute per authenticated user. Every request
+        must carry an `Idempotency-Key` UUID validated after the company id: a
+        repeat of a key still being processed or used successfully within the
+        last minute returns 409 `IDEMPOTENCY_KEY_REUSED`; a failed request
+        releases the key so it can be retried. Keys are kept in memory only and
+        are lost on restart.
+      operationId: leaveCompany
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Company identifier.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 2147483647
+          example: 1
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: >-
+            Client-generated UUID identifying this leave operation. Reused until
+            the operation succeeds; keys are scoped per authenticated user and
+            kept for one minute after success.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Membership removed. No body.
+        "400":
+          description: >-
+            Invalid company id, or missing/invalid Idempotency-Key header.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                invalidCompanyId:
+                  summary: Invalid company id
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: "Invalid input: expected number, received NaN"
+                invalidIdempotencyKey:
+                  summary: Missing or malformed Idempotency-Key
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: Idempotency-Key header is required and must be a valid UUID.
+        "401":
+          description: Missing, invalid, expired or revoked session cookie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: UNAUTHORIZED_ERROR
+                message: Invalid or expired session
+        "404":
+          description: >-
+            The company does not exist, or the authenticated user is neither its
+            owner nor an ACCEPTED member (pending or expired invitees, outsiders
+            and members of other companies included).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: NOT_FOUND_ERROR
+                message: Company not found.
+        "409":
+          description: >-
+            The company owner cannot leave their own company, or the
+            Idempotency-Key is still being processed or was used successfully
+            within the last minute.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                ownerCannotLeave:
+                  summary: Owner tried to leave their own company
+                  value:
+                    code: CONFLICT_ERROR
+                    message: Company owner cannot leave their own company.
+                idempotencyKeyReused:
+                  summary: Repeated Idempotency-Key
+                  value:
+                    code: IDEMPOTENCY_KEY_REUSED
+                    message: A request with this Idempotency-Key was already used.
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/companies/{id}/members/{userId}:
+    delete:
+      tags:
+        - Companies
+      summary: Remove a member or pending invitation from a company owned by the authenticated user
+      description: |
+        Removes the `company_members` row for `userId` from the company, whether
+        it is an `ACCEPTED` membership or a `PENDING` invitation (active or
+        expired). Removing the row revokes access to subsequent protected
+        operations (BR-MEM-007), releases a member slot (BR-MEM-010) and keeps
+        movements previously recorded by that user (BR-MEM-008). Only the
+        company owner may remove members and cancel invitations (BR-MEM-003);
+        an accepted member requester receives 403 `FORBIDDEN_ERROR`. Outsiders,
+        pending invitees, members of other companies and requests for a missing
+        company receive 404 `Company not found.`; a user without a membership or
+        invitation row in the company returns 404 `User not found.`. The owner
+        cannot remove themselves through this route (BR-MEM-005) and receives
+        409.
+
+        Limited to 120 requests per minute per authenticated user. Every request
+        must carry an `Idempotency-Key` UUID validated after the path params: a
+        repeat of a key still being processed or used successfully within the
+        last minute returns 409 `IDEMPOTENCY_KEY_REUSED`; a failed request
+        releases the key so it can be retried. Keys are kept in memory only and
+        are lost on restart.
+      operationId: removeCompanyMember
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Company identifier.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 2147483647
+          example: 1
+        - name: userId
+          in: path
+          required: true
+          description: Identifier of the accepted member or pending invitee to remove.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 2147483647
+          example: 2
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: >-
+            Client-generated UUID identifying this removal operation. Reused
+            until the operation succeeds; keys are scoped per authenticated user
+            and kept for one minute after success.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Membership or pending invitation removed. No body.
+        "400":
+          description: >-
+            Invalid company id or user id, or missing/invalid Idempotency-Key
+            header.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                invalidCompanyId:
+                  summary: Invalid company id
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: "Invalid input: expected number, received NaN"
+                invalidUserId:
+                  summary: Invalid user id
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: "Invalid input: expected number, received NaN"
+                invalidIdempotencyKey:
+                  summary: Missing or malformed Idempotency-Key
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: Idempotency-Key header is required and must be a valid UUID.
+        "401":
+          description: Missing, invalid, expired or revoked session cookie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: UNAUTHORIZED_ERROR
+                message: Invalid or expired session
+        "403":
+          description: >-
+            The authenticated user is an accepted member of the company, not its
+            owner.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: FORBIDDEN_ERROR
+                message: Only the company owner can remove members.
+        "404":
+          description: >-
+            The company does not exist or the requester has no access to it
+            (outsiders, pending invitees and members of other companies), or the
+            target user has no membership or pending invitation in the company.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                companyNotFound:
+                  summary: Company missing or requester has no access
+                  value:
+                    code: NOT_FOUND_ERROR
+                    message: Company not found.
+                userNotFound:
+                  summary: Target user has no membership or invitation in the company
+                  value:
+                    code: NOT_FOUND_ERROR
+                    message: User not found.
+        "409":
+          description: >-
+            The owner cannot remove themselves, or the Idempotency-Key is still
+            being processed or was used successfully within the last minute.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                ownerCannotBeRemoved:
+                  summary: Owner tried to remove themselves
+                  value:
+                    code: CONFLICT_ERROR
+                    message: Company owner cannot be removed.
+                idempotencyKeyReused:
+                  summary: Repeated Idempotency-Key
+                  value:
+                    code: IDEMPOTENCY_KEY_REUSED
+                    message: A request with this Idempotency-Key was already used.
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/invitations:
+    get:
+      tags:
+        - Invitations
+      summary: List pending invitations received by the authenticated user
+      description: |
+        Returns the pending, unexpired invitations addressed to the authenticated
+        user (FR-INV-002, BR-INV-006). Only rows owned by the authenticated user
+        with `status: PENDING` and `expiresAt` after the database clock are
+        returned; accepted memberships, expired invitations and invitations for
+        other users are excluded. Each item includes the inviting company's
+        `companyName` alongside the stored `CompanyMember` fields. Results are
+        ordered deterministically by `invitedAt` ascending, then `id` ascending.
+
+        Read-only route: only the 120 requests per minute per authenticated user
+        limit applies. No `Idempotency-Key` header is required or validated.
+      operationId: listInvitations
+      security:
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Pending, unexpired invitations of the authenticated user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvitationListResponse"
+              example:
+                invitations:
+                  - id: 4
+                    companyId: 1
+                    companyName: Padaria Central
+                    userId: 2
+                    status: PENDING
+                    invitedAt: "2026-12-17T13:00:00.000Z"
+                    expiresAt: "2026-12-24T13:00:00.000Z"
+                    joinedAt: null
+        "401":
+          description: Missing, invalid, expired or revoked session cookie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: UNAUTHORIZED_ERROR
+                message: Invalid or expired session
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/invitations/{id}/accept:
+    post:
+      tags:
+        - Invitations
+      summary: Accept a pending invitation as its recipient
+      description: |-
+        Completes the pending invitation as a single transaction: the target
+        `company_members` row is locked with `FOR UPDATE`, checked for ownership
+        and state, and updated to `status: ACCEPTED` with `joinedAt` set from the
+        database clock and `expiresAt` cleared (BR-INV-002, BR-INV-007,
+        BR-INV-009). The accepting user immediately gains member access to the
+        company (BR-INV-002).
+
+        Only the intended recipient may accept; a missing invitation and an
+        invitation addressed to another user both return 404 `Invitation not
+        found.` without revealing whether the invitation exists (BR-INV-007).
+        An invitation that is no longer `PENDING` (already accepted) returns 409
+        `Invitation is no longer pending.`. An invitation whose `expiresAt` is at
+        or before the database clock cannot be accepted (BR-INV-006, BR-INV-010):
+        the expired row is deleted and committed (BR-INV-012) and the request
+        returns 409 `Invitation has expired.`. Active pending invitations already
+        count toward `maxMembers` (BR-MEM-009, BR-MEM-010), so acceptance does
+        not recheck the limit.
+
+        Limited to 120 requests per minute per authenticated user. Every request
+        must carry an `Idempotency-Key` UUID validated after the path param: a
+        repeat of a key still being processed or used successfully within the
+        last minute returns 409 `IDEMPOTENCY_KEY_REUSED`; a failed request
+        releases the key so it can be retried. Keys are kept in memory only and
+        are lost on restart.
+      operationId: acceptInvitation
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Invitation identifier (`company_members.id`).
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 2147483647
+          example: 4
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: >-
+            Client-generated UUID identifying this acceptance. Reused until the
+            operation succeeds; keys are scoped per authenticated user and kept
+            for one minute after success.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Invitation accepted; the row is now an ACCEPTED membership.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvitationResponse"
+              example:
+                invitation:
+                  id: 4
+                  companyId: 1
+                  companyName: Padaria Central
+                  userId: 2
+                  status: ACCEPTED
+                  invitedAt: "2026-12-17T13:00:00.000Z"
+                  expiresAt: null
+                  joinedAt: "2026-12-18T09:30:00.000Z"
+        "400":
+          description: >-
+            Invalid invitation id, or missing/invalid Idempotency-Key header.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                invalidInvitationId:
+                  summary: Invalid invitation id
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: "Invalid input: expected number, received NaN"
+                invalidIdempotencyKey:
+                  summary: Missing or malformed Idempotency-Key
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: Idempotency-Key header is required and must be a valid UUID.
+        "401":
+          description: Missing, invalid, expired or revoked session cookie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: UNAUTHORIZED_ERROR
+                message: Invalid or expired session
+        "404":
+          description: >-
+            The invitation does not exist or belongs to another user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: NOT_FOUND_ERROR
+                message: Invitation not found.
+        "409":
+          description: >-
+            The invitation is no longer pending, has expired, or the
+            Idempotency-Key is still being processed or was used successfully
+            within the last minute.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                noLongerPending:
+                  summary: Invitation was already accepted
+                  value:
+                    code: CONFLICT_ERROR
+                    message: Invitation is no longer pending.
+                expired:
+                  summary: Invitation expired and was deleted
+                  value:
+                    code: CONFLICT_ERROR
+                    message: Invitation has expired.
+                idempotencyKeyReused:
+                  summary: Repeated Idempotency-Key
+                  value:
+                    code: IDEMPOTENCY_KEY_REUSED
+                    message: A request with this Idempotency-Key was already used.
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+  /api/invitations/{id}/decline:
+    post:
+      tags:
+        - Invitations
+      summary: Decline a pending invitation as its recipient
+      description: |-
+        Declines the pending invitation as a single transaction: the target
+        `company_members` row is locked with `FOR UPDATE`, checked for ownership
+        and state, and deleted (BR-INV-007, BR-INV-012). The row removal releases
+        the member slot reserved by the pending invitation (BR-MEM-010) and grants
+        no access to the company (BR-INV-010). An accepted membership cannot be
+        declined: leaving a company is done through
+        `DELETE /api/companies/{id}/members/me`.
+
+        Only the intended recipient may decline; a missing invitation and an
+        invitation addressed to another user both return 404 `Invitation not
+        found.` without revealing whether the invitation exists (BR-INV-007).
+        An invitation that is no longer `PENDING` returns 409 `Invitation is no
+        longer pending.`. An invitation whose `expiresAt` is at or before the
+        database clock cannot be declined as pending (BR-INV-006, BR-INV-010):
+        the expired row is deleted and committed (BR-INV-012) and the request
+        returns 409 `Invitation has expired.`.
+
+        Limited to 120 requests per minute per authenticated user. Every request
+        must carry an `Idempotency-Key` UUID validated after the path param: a
+        repeat of a key still being processed or used successfully within the
+        last minute returns 409 `IDEMPOTENCY_KEY_REUSED`; a failed request
+        releases the key so it can be retried. Keys are kept in memory only and
+        are lost on restart.
+      operationId: declineInvitation
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Invitation identifier (`company_members.id`).
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 2147483647
+          example: 4
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: >-
+            Client-generated UUID identifying this decline. Reused until the
+            operation succeeds; keys are scoped per authenticated user and kept
+            for one minute after success.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Invitation declined and row deleted. No body.
+        "400":
+          description: >-
+            Invalid invitation id, or missing/invalid Idempotency-Key header.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                invalidInvitationId:
+                  summary: Invalid invitation id
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: "Invalid input: expected number, received NaN"
+                invalidIdempotencyKey:
+                  summary: Missing or malformed Idempotency-Key
+                  value:
+                    code: BAD_REQUEST_ERROR
+                    message: Idempotency-Key header is required and must be a valid UUID.
+        "401":
+          description: Missing, invalid, expired or revoked session cookie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: UNAUTHORIZED_ERROR
+                message: Invalid or expired session
+        "404":
+          description: >-
+            The invitation does not exist or belongs to another user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                code: NOT_FOUND_ERROR
+                message: Invitation not found.
+        "409":
+          description: >-
+            The invitation is no longer pending, has expired, or the
+            Idempotency-Key is still being processed or was used successfully
+            within the last minute.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                noLongerPending:
+                  summary: Invitation was already accepted
+                  value:
+                    code: CONFLICT_ERROR
+                    message: Invitation is no longer pending.
+                expired:
+                  summary: Invitation expired and was deleted
+                  value:
+                    code: CONFLICT_ERROR
+                    message: Invitation has expired.
+                idempotencyKeyReused:
+                  summary: Repeated Idempotency-Key
+                  value:
+                    code: IDEMPOTENCY_KEY_REUSED
+                    message: A request with this Idempotency-Key was already used.
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
 components:
   securitySchemes:
     cookieAuth:
@@ -357,6 +1635,244 @@ components:
       properties:
         user:
           $ref: "#/components/schemas/User"
+    Company:
+      type: object
+      required:
+        - id
+        - ownerId
+        - name
+        - maxMembers
+        - createdAt
+      properties:
+        id:
+          type: integer
+          format: int32
+          minimum: 1
+          example: 1
+        ownerId:
+          type: integer
+          format: int32
+          minimum: 1
+          description: User who owns the company; always the authenticated user.
+          example: 1
+        name:
+          type: string
+          maxLength: 255
+          example: Padaria Central
+        maxMembers:
+          type: integer
+          format: int32
+          minimum: 0
+          description: Maximum number of members allowed in the company.
+          example: 10
+        createdAt:
+          type: string
+          format: date-time
+          example: "2026-12-17T13:00:00.000Z"
+    CreateCompanyRequest:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: "^[\\p{L}\\p{M}\\p{N} .,'&+\\-()/#°ªº@_]+$"
+          description: |
+            Trimmed before validation. Allows Unicode letters, combining marks,
+            digits, spaces and the punctuation `. , ' & + - ( ) / # ° ª º @ _`.
+            The pattern relies on Unicode property escapes and requires the `u`
+            flag (ECMAScript 2018 or later).
+          example: Padaria Central
+    DeleteCompanyRequest:
+      type: object
+      description: >-
+        Confirms the permanent deletion by repeating the stored company name.
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: "^[\\p{L}\\p{M}\\p{N} .,'&+\\-()/#°ªº@_]+$"
+          description: |
+            Trimmed before validation, then compared exactly with the stored
+            company name. Uses the same allowed characters as company creation:
+            Unicode letters, combining marks, digits, spaces and the punctuation
+            `. , ' & + - ( ) / # ° ª º @ _`. The pattern relies on Unicode
+            property escapes and requires the `u` flag (ECMAScript 2018 or later).
+          example: Padaria Central
+    UpdateCompanyRequest:
+      type: object
+      description: New name for the company, currently the only updatable field.
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: "^[\\p{L}\\p{M}\\p{N} .,'&+\\-()/#°ªº@_]+$"
+          description: |
+            Trimmed before validation. Allows the same characters as company
+            creation: Unicode letters, combining marks, digits, spaces and the
+            punctuation `. , ' & + - ( ) / # ° ª º @ _`. Unknown keys such as
+            `ownerId` are stripped. The pattern relies on Unicode property
+            escapes and requires the `u` flag (ECMAScript 2018 or later).
+          example: Padaria Nova
+    InviteMemberRequest:
+      type: object
+      description: >-
+        Identifies the registered user to invite. Unknown keys such as `companyId`
+        or `ownerId` are stripped; values are not coerced from strings or booleans.
+      required:
+        - userId
+      properties:
+        userId:
+          type: integer
+          format: int32
+          minimum: 1
+          description: Registered user to invite; must not be the company owner.
+          example: 2
+    CompanyMember:
+      type: object
+      description: >-
+        Stored sharing memberships and pending invitations. Only PENDING rows are
+        created by the invitation endpoint; ACCEPTED rows result from accepting an
+        invitation, at which point expiresAt becomes null and joinedAt is set.
+      required:
+        - id
+        - companyId
+        - userId
+        - status
+        - invitedAt
+        - expiresAt
+        - joinedAt
+      properties:
+        id:
+          type: integer
+          format: int32
+          minimum: 1
+          example: 4
+        companyId:
+          type: integer
+          format: int32
+          minimum: 1
+          example: 1
+        userId:
+          type: integer
+          format: int32
+          minimum: 1
+          description: Invited or accepted user.
+          example: 2
+        status:
+          type: string
+          enum:
+            - PENDING
+            - ACCEPTED
+          description: Invitation status; the invitation endpoint always returns PENDING.
+          example: PENDING
+        invitedAt:
+          type: string
+          format: date-time
+          example: "2026-12-17T13:00:00.000Z"
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Seven days after invitedAt while PENDING; null once ACCEPTED.
+          example: "2026-12-24T13:00:00.000Z"
+        joinedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Null while PENDING; set when the invitation is accepted.
+          example: null
+    MemberResponse:
+      type: object
+      required:
+        - member
+      properties:
+        member:
+          $ref: "#/components/schemas/CompanyMember"
+    MemberListResponse:
+      type: object
+      required:
+        - members
+      properties:
+        members:
+          type: array
+          items:
+            $ref: "#/components/schemas/CompanyMember"
+    Invitation:
+      allOf:
+        - $ref: "#/components/schemas/CompanyMember"
+        - type: object
+          required:
+            - companyName
+          properties:
+            companyName:
+              type: string
+              maxLength: 255
+              description: Name of the company that sent the invitation.
+              example: Padaria Central
+    InvitationListResponse:
+      type: object
+      required:
+        - invitations
+      properties:
+        invitations:
+          type: array
+          items:
+            $ref: "#/components/schemas/Invitation"
+    InvitationResponse:
+      type: object
+      required:
+        - invitation
+      properties:
+        invitation:
+          $ref: "#/components/schemas/Invitation"
+    CompanyWithRole:
+      allOf:
+        - $ref: "#/components/schemas/Company"
+        - type: object
+          required:
+            - role
+          properties:
+            role:
+              type: string
+              enum:
+                - OWNER
+                - MEMBER
+              description: >-
+                OWNER when the authenticated user owns the company; MEMBER when
+                access comes from an ACCEPTED membership.
+              example: OWNER
+    CompanyWithRoleResponse:
+      type: object
+      required:
+        - company
+      properties:
+        company:
+          $ref: "#/components/schemas/CompanyWithRole"
+    CompanyListResponse:
+      type: object
+      required:
+        - companies
+      properties:
+        companies:
+          type: array
+          items:
+            $ref: "#/components/schemas/CompanyWithRole"
+    CompanyResponse:
+      type: object
+      required:
+        - company
+      properties:
+        company:
+          $ref: "#/components/schemas/Company"
     ErrorResponse:
       type: object
       required:
