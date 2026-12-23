@@ -8,8 +8,9 @@ import { logger } from "#utils/logger";
 
 import { RENEW_AFTER_SECONDS, TOKEN_TTL_SECONDS, SESSION_ERROR_MESSAGE } from "./auth.constants.js";
 import { findUserByEmail, findUserById, insertUser } from "./auth.repositories.js";
-import { LoginInput, tokenPayloadSchema, type RegisterInput, type TokenPayload } from "./auth.schemas.js";
+import { tokenPayloadSchema, type RegisterInput, type LoginInput, type TokenPayload } from "./auth.schemas.js";
 import type { AuthResult, AuthenticateSessionResult, CreateUserRowInput, UserRow } from "./auth.types.js";
+import type { QueryOptions } from "#types/QueryOptions";
 
 const DUMMY_PASSWORD_HASH = "$argon2id$v=19$m=19456,t=2,p=1$PTRwDWpqTl/kejrbPpq6Kw$EyUdlUdcIHT3vk2A+yIODpGqA9myEYeMb2TrMlw7tM4";
 const JWT_SECRET = getJWTSecret();
@@ -141,4 +142,12 @@ export async function authenticateSession(token: string): Promise<AuthenticateSe
         user: toPublicUser(userRow),
         refreshedToken
     };
+}
+
+export async function findPublicUserById(id: number, options: QueryOptions = {}): Promise<User | null> {
+    const userRow = await findUserById(id, options);
+    
+    if (!userRow) return null;
+
+    return toPublicUser(userRow);
 }

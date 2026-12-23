@@ -1,5 +1,6 @@
 import { getPool } from "#database/pool";
 import { DatabaseError } from "#errors/database-errors";
+import type { QueryOptions } from "#types/QueryOptions";
 import type { UserRow } from "./auth.types.js";
 
 export const USER_ROW_COLUMNS = `
@@ -41,12 +42,13 @@ export async function findUserByEmail(email: string): Promise<UserRow | null> {
     return rows[0] ?? null;
 }
 
-export async function findUserById(id: number): Promise<UserRow | null> {
-    const pool = await getPool();
+export async function findUserById(id: number, { client, forUpdate }: QueryOptions = {}): Promise<UserRow | null> {
+    const db = client ?? await getPool();
 
-    const { rows } = await pool.query<UserRow>(
+    const { rows } = await db.query<UserRow>(
         `SELECT ${USER_ROW_COLUMNS} FROM users
-        WHERE id = $1`,
+        WHERE id = $1
+        ${forUpdate ? "FOR UPDATE" : ""}`,
         [id]
     );
 
