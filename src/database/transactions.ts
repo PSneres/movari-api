@@ -1,10 +1,10 @@
 import { getPool } from "#database/pool";
+import AppError from "#errors/app-error";
 import { DatabaseQueryError } from "#errors/database-errors";
 import type { TransactionCallback } from "#types/Transaction-callback";
-import type { Result } from "#types/Result";
 import { logger } from "#utils/logger";
 
-export async function withTransaction<T>(callback: TransactionCallback<T>): Promise<Result<T>> {
+export async function withTransaction<T>(callback: TransactionCallback<T>): Promise<T> {
     const pool = await getPool();
     const client = await pool.connect();
 
@@ -14,11 +14,6 @@ export async function withTransaction<T>(callback: TransactionCallback<T>): Prom
         await client.query("BEGIN");
 
         const result = await callback(client);
-
-        if (!result.success) {
-            await client.query("ROLLBACK");
-            return result;
-        }
 
         await client.query("COMMIT");
 
@@ -33,8 +28,11 @@ export async function withTransaction<T>(callback: TransactionCallback<T>): Prom
         const message = err instanceof Error ? err.message : String(err);
 
         logger.error({ err }, "Transaction rolled back");
-
-        throw new DatabaseQueryError(`DATABASE_TRANSACTION_ERROR: ${message}`);
+        if (err instanceof AppError) {
+            throw err;
+        } else {
+            throw new DatabaseQueryError(`DATABASE_TRANSACTION_ERROR: ${message}`);
+        }
     } finally {
         client.release();
     }
