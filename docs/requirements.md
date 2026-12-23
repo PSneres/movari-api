@@ -2,7 +2,7 @@
 
 | Document | Details |
 | --- | --- |
-| Version | 0.18 |
+| Version | 0.19 |
 | Status | Revised MVP specification; open decisions remain |
 | Scope | Movari API and its demonstration client |
 | Related document | [Business Rules](business-rules.md) |
@@ -77,7 +77,7 @@ Account deletion is permanent and requires the user to delete all owned companie
 | --- | --- |
 | FR-CMP-001 | The system shall allow users to create companies with a name, subject to their ownership limit. |
 | FR-CMP-002 | The system shall allow users to access and switch between authorized companies without signing in again. |
-| FR-CMP-003 | The system shall allow authorized company users to update the company name. |
+| FR-CMP-003 | Only the company owner shall be able to update the company name. |
 | FR-CMP-004 | The system shall maintain separate inventory, membership, and movement data for each company. |
 | FR-CMP-005 | Only the company owner shall be able to delete a company, after entering its name as confirmation. |
 

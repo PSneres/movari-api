@@ -2,7 +2,7 @@
 
 | Document | Details |
 | --- | --- |
-| Version | 0.19 |
+| Version | 0.21 |
 | Status | Revised MVP specification; open decisions remain |
 | Related document | [Software Requirements](requirements.md) |
 
@@ -45,7 +45,7 @@ Related requirements: FR-AUTH-001–004, FR-USR-001–002.
 | ID | Rule |
 | --- | --- |
 | BR-CMP-001 | Every company has one creator who acts as its owner. |
-| BR-CMP-002 | A company requires a name. Tax identifiers, addresses, and images are not required. |
+| BR-CMP-002 | A company requires a name. Tax identifiers, addresses, and images are not required. The name is trimmed and must have 1 to 255 characters, using only letters (any script), combining marks, digits, spaces and the punctuation `. , ' & + - ( ) / # ° ª º @ _`. |
 | BR-CMP-003 | Categories, products, movements, memberships, and invitations belong to a specific company. |
 | BR-CMP-004 | Operations involving multiple company-owned records must use records belonging to the same company. |
 | BR-CMP-005 | A user may access a company only as its owner or as an authorized member. |
@@ -69,13 +69,14 @@ Related requirements: FR-CMP-001–004, NFR-DAT-001, NFR-DAT-004.
 | BR-MEM-008 | Removing a membership does not erase movements previously recorded by that user. |
 | BR-MEM-009 | A company has a configurable maximum number of invited members, excluding its owner. Accepted members and pending, unexpired invitations both count toward it. The default is ten, stored as a database column default so it can vary in a possible future paid plan. |
 | BR-MEM-010 | Creating an invitation must not exceed the membership limit, including under concurrent requests. Declining, cancelling, expiry, removal or leaving releases the slot. |
+| BR-MEM-011 | Only the company owner may update the company name. Members have administrative access to the inventory but cannot change company settings such as the company name. |
 
 ### 3.1 Permission matrix
 
 | Action | Owner | Member |
 | --- | :---: | :---: |
 | View company and inventory | Yes | Yes |
-| Rename company | Yes | Yes |
+| Rename company | Yes | No |
 | Manage categories and products | Yes | Yes |
 | Record and reverse eligible movements | Yes | Yes |
 | View movement history and stock status | Yes | Yes |
