@@ -4,6 +4,7 @@ import {
   ConflictError,
   ForbiddenError,
   HttpError,
+  IdempotencyKeyReused,
   NotFoundError,
   TooManyRequestsError,
   UnauthorizedError,
@@ -27,6 +28,7 @@ const httpErrors: Array<{
   { name: "NotFoundError", create: (m) => new NotFoundError(m), status: 404, code: "NOT_FOUND_ERROR" },
   { name: "ConflictError", create: (m) => new ConflictError(m), status: 409, code: "CONFLICT_ERROR" },
   { name: "TooManyRequestsError", create: (m) => new TooManyRequestsError(m), status: 429, code: "TOO_MANY_REQUESTS_ERROR" },
+  { name: "IdempotencyKeyReused", create: (m) => new IdempotencyKeyReused(m), status: 409, code: "IDEMPOTENCY_KEY_REUSED" },
 ];
 
 const configurationErrors: Array<{
