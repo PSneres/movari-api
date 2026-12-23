@@ -1,3 +1,4 @@
+import { MAX_ID } from "#constants/database.constants";
 import * as z from "zod";
 
 const emailSchema = z.string().trim().toLowerCase().pipe(z.email().max(255));
@@ -13,13 +14,11 @@ export const loginSchema = z.object({
     password: z.string().min(1).max(72)
 });
 
-const MAX_USER_ID = 2_147_483_647; // PostgreSQL INTEGER upper bound
-
 export const tokenPayloadSchema = z.object({
     sub: z
         .string()
         .regex(/^[1-9]\d*$/)
-        .refine((value) => Number(value) <= MAX_USER_ID),
+        .refine((value) => Number(value) <= MAX_ID),
     pwdAt: z.number().int().nonnegative(),
     iat: z.number().int().nonnegative()
 });
