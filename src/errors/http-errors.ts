@@ -41,3 +41,9 @@ export class TooManyRequestsError extends HttpError {
         super(message, 429);
     }
 }
+
+export class IdempotencyKeyReused extends ConflictError {
+    constructor(message: string) {
+        super(message);
+    }
+}
