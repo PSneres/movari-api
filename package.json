@@ -34,6 +34,14 @@
       "development": "./src/modules/auth/auth.*.js",
       "default": "./dist/modules/auth/auth.*.js"
     },
+    "#companies/*": {
+      "development": "./src/modules/companies/companies.*.js",
+      "default": "./dist/modules/companies/companies.*.js"
+    },
+    "#invitations/*": {
+      "development": "./src/modules/invitations/invitations.*.js",
+      "default": "./dist/modules/invitations/invitations.*.js"
+    },
     "#utils/*": {
       "development": "./src/utils/*.js",
       "default": "./dist/utils/*.js"
@@ -41,6 +49,10 @@
     "#types/*": {
       "development": "./src/types/*.js",
       "default": "./dist/types/*.js"
+    },
+    "#constants/*": {
+      "development": "./src/constants/*.js",
+      "default": "./dist/constants/*.js"
     }
   },
   "scripts": {

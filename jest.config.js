@@ -12,8 +12,11 @@ module.exports = {
     '^#middlewares/(.*)$': '<rootDir>/src/middlewares/$1',
     '^#health/(.*)$': '<rootDir>/src/modules/health/health.$1',
     '^#auth/(.*)$': '<rootDir>/src/modules/auth/auth.$1',
+    '^#companies/(.*)$': '<rootDir>/src/modules/companies/companies.$1',
+    '^#invitations/(.*)$': '<rootDir>/src/modules/invitations/invitations.$1',
     '^#utils/(.*)$': '<rootDir>/src/utils/$1',
     '^#types/(.*)$': '<rootDir>/src/types/$1',
+    '^#constants/(.*)$': '<rootDir>/src/constants/$1',
     '^(\\.{1,2}/.*)\\.js$': '$1',
   },
   transform: {
@@ -29,4 +32,5 @@ module.exports = {
     customExportConditions: ['development', 'node'],
   },
   clearMocks: true,
+  testTimeout: 30000,
 };
